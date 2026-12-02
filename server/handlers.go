@@ -4,20 +4,20 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
-	commonAuth "code-common/backend/auth"
+	commonAudit "code-common/backend/audit"
+	commonModels "code-common/backend/models"
 	commonVersion "code-common/backend/version"
 	"code-markdocx/config"
 	"code-markdocx/pkg/docxparser"
@@ -27,12 +27,14 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 type Handlers struct {
 	cfg       *config.Config
 	store     *JobStore
 	vlmClient *vlm.Client
+	db        *gorm.DB
 }
 
 func NewHandlers(cfg *config.Config, store *JobStore, vlmClient *vlm.Client) *Handlers {
@@ -43,57 +45,74 @@ func NewHandlers(cfg *config.Config, store *JobStore, vlmClient *vlm.Client) *Ha
 	}
 }
 
+func (h *Handlers) WithDB(db *gorm.DB) *Handlers {
+	h.db = db
+	return h
+}
+
 func RegisterRoutes(r *gin.Engine, h *Handlers) {
 	api := r.Group("/api")
 	{
+		// 免密探针与登录认证配置路由
 		api.GET("/health", h.Health)
-		api.GET("/jobs", h.ListJobs)
-		api.POST("/jobs", h.CreateJob)
-		api.GET("/jobs/:id", h.GetJob)
-		api.DELETE("/jobs/:id", h.DeleteJob)
-		api.GET("/jobs/:id/images/:img_id", h.GetImage)
-		api.POST("/jobs/:id/images/keep-originals", h.KeepOriginalsBatch)
-		api.PATCH("/jobs/:id/images/:img_id", h.PatchImage)
-		api.POST("/jobs/:id/images/:img_id/retry", h.RetryImage)
-		api.POST("/jobs/:id/layout-polish", h.PolishJobLayout)
-		api.POST("/jobs/:id/layout-polish/revert", h.RevertJobLayoutPolish)
-		api.GET("/jobs/:id/export", h.ExportJob)
+		api.GET("/auth/config", h.GetAuthConfig)
+		api.POST("/login", h.Login)
+
+		// 受保护路由（强制校验平台 JWT，并按 owner_user_id 严格隔离）
+		protected := api.Group("")
+		protected.Use(h.requireAuthenticatedUser())
+		protected.Use(commonAudit.Middleware(config.ModuleKey))
+		{
+			protected.GET("/auth/me", h.GetMe)
+			protected.GET("/jobs", h.ListJobs)
+			protected.POST("/jobs", h.CreateJob)
+			protected.GET("/jobs/:id", h.GetJob)
+			protected.DELETE("/jobs/:id", h.DeleteJob)
+			protected.POST("/jobs/:id/extend", h.ExtendJobRetention)
+			protected.GET("/jobs/:id/images/:img_id", h.GetImage)
+			protected.POST("/jobs/:id/images/keep-originals", h.KeepOriginalsBatch)
+			protected.PATCH("/jobs/:id/images/:img_id", h.PatchImage)
+			protected.POST("/jobs/:id/images/:img_id/retry", h.RetryImage)
+			protected.POST("/jobs/:id/layout-polish", h.PolishJobLayout)
+			protected.POST("/jobs/:id/layout-polish/revert", h.RevertJobLayoutPolish)
+			protected.GET("/jobs/:id/export", h.ExportJob)
+		}
 	}
 }
 
 func (h *Handlers) Health(c *gin.Context) {
 	info := commonVersion.Get()
 	c.JSON(http.StatusOK, gin.H{
-		"status":            "ok",
-		"version":           config.AppVersion,
-		"commit_id":         info.CommitID,
-		"build_time":        info.BuildTime,
-		"full_version":      info.Full,
-		"vlm_configured":    h.cfg.VLM.IsConfigured(),
-		"vlm_model":         h.cfg.VLM.Model,
-		"soffice_available": imgprep.DetectSoffice(h.cfg.Convert.SofficePath) != "",
-		"max_upload_mb":     h.cfg.Server.MaxUploadMB,
-		"ref_doc_max_bytes": h.cfg.Convert.RefDocMaxBytes,
+		"status":                  "ok",
+		"version":                 config.AppVersion,
+		"commit_id":               info.CommitID,
+		"build_time":              info.BuildTime,
+		"full_version":            info.Full,
+		"vlm_configured":          h.cfg.VLM.IsConfigured(),
+		"vlm_model":               h.cfg.VLM.Model,
+		"soffice_available":       imgprep.DetectSoffice(h.cfg.Convert.SofficePath) != "",
+		"max_upload_mb":           h.cfg.Server.MaxUploadMB,
+		"ref_doc_max_bytes":       h.cfg.Convert.RefDocMaxBytes,
+		"retention_days":          h.cfg.Storage.EffectiveRetentionDays(),
+		"auth_required":           true,
+		"standalone_mode":         h.cfg.Auth.StandaloneMode,
+		"max_jobs_per_user":       h.cfg.Storage.MaxJobsPerUser,
+		"max_storage_mb_per_user": h.cfg.Storage.MaxStorageMBPerUser,
 	})
 }
 
-func resolveOwnerContext(c *gin.Context) (uint, string, string) {
-	uc := commonAuth.GetUserContext(c)
-	if uc != nil && uc.UserID > 0 {
-		name := uc.Name
-		if name == "" {
-			name = uc.Username
-		}
-		return uc.UserID, name, uc.Email
-	}
-	return 1, "", ""
-}
-
 func (h *Handlers) ListJobs(c *gin.Context) {
-	ownerID, _, _ := resolveOwnerContext(c)
+	ownerID, _, _, ok := requireOwnerContext(c)
+	if !ok {
+		return
+	}
+	page, _ := strconv.Atoi(strings.TrimSpace(c.Query("page")))
+	pageSize, _ := strconv.Atoi(strings.TrimSpace(c.Query("page_size")))
 	res, err := h.store.ListJobs(ownerID, ListJobsQuery{
-		Page:     1,
-		PageSize: 100,
+		Page:     page,
+		PageSize: pageSize,
+		Keyword:  strings.TrimSpace(c.Query("q")),
+		Status:   strings.TrimSpace(c.Query("status")),
 	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询任务列表失败: " + err.Error()})
@@ -103,6 +122,10 @@ func (h *Handlers) ListJobs(c *gin.Context) {
 }
 
 func (h *Handlers) CreateJob(c *gin.Context) {
+	ownerID, ownerName, ownerEmail, ok := requireOwnerContext(c)
+	if !ok {
+		return
+	}
 	maxBytes := h.cfg.Server.MaxUploadMB * 1024 * 1024
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes+(1<<20))
 
@@ -266,11 +289,7 @@ func (h *Handlers) CreateJob(c *gin.Context) {
 	}
 	totalProgress := len(vlmInputs) + len(codeTasks) + len(layoutChunks)
 
-	operator := extractRequestOperator(c)
-	ownerID, ownerName, ownerEmail := resolveOwnerContext(c)
-	if ownerName == "" {
-		ownerName = operator
-	}
+	operator := formatOperatorDisplay(ownerID, ownerName, ownerEmail)
 	clientIP := c.ClientIP()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -342,6 +361,18 @@ func (h *Handlers) CreateJob(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	commonAudit.SetAuditContext(
+		c,
+		config.ModuleKey,
+		"create_job",
+		commonModels.AuditLevelP2,
+		fmt.Sprintf("上传并创建文档转换任务: %s", filename),
+		"job",
+		jobID,
+		filename,
+		nil,
+		gin.H{"filename": filename, "images": len(states), "status": detail.Status},
+	)
 	c.JSON(http.StatusCreated, detail)
 }
 
@@ -480,7 +511,10 @@ func applyVLMResult(st *mdpolish.ImageState, res *vlm.VLMResult) {
 }
 
 func (h *Handlers) GetJob(c *gin.Context) {
-	ownerID, _, _ := resolveOwnerContext(c)
+	ownerID, _, _, ok := requireOwnerContext(c)
+	if !ok {
+		return
+	}
 	detail, err := h.store.GetDetail(ownerID, c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "任务不存在或已过期"})
@@ -490,16 +524,66 @@ func (h *Handlers) GetJob(c *gin.Context) {
 }
 
 func (h *Handlers) DeleteJob(c *gin.Context) {
-	ownerID, _, _ := resolveOwnerContext(c)
-	if err := h.store.DeleteJob(ownerID, c.Param("id")); err != nil {
+	ownerID, _, _, ok := requireOwnerContext(c)
+	if !ok {
+		return
+	}
+	jobID := c.Param("id")
+	if err := h.store.DeleteJob(ownerID, jobID); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "任务不存在或已清理"})
 		return
 	}
+	commonAudit.SetAuditContext(
+		c,
+		config.ModuleKey,
+		"delete_job",
+		commonModels.AuditLevelP1,
+		fmt.Sprintf("删除转换任务: %s", jobID),
+		"job",
+		jobID,
+		jobID,
+		nil,
+		nil,
+	)
 	c.JSON(http.StatusOK, gin.H{"deleted": true})
 }
 
+func (h *Handlers) ExtendJobRetention(c *gin.Context) {
+	ownerID, _, _, ok := requireOwnerContext(c)
+	if !ok {
+		return
+	}
+	jobID := c.Param("id")
+	days := h.cfg.Storage.EffectiveRetentionDays()
+	newExpires, err := h.store.ExtendRetention(ownerID, jobID, days)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "任务不存在或已过期"})
+		return
+	}
+	commonAudit.SetAuditContext(
+		c,
+		config.ModuleKey,
+		"extend_retention",
+		commonModels.AuditLevelP2,
+		fmt.Sprintf("顺延任务保留期 %d 天: %s", days, jobID),
+		"job",
+		jobID,
+		jobID,
+		nil,
+		gin.H{"expires_at": newExpires, "retention_days": days},
+	)
+	c.JSON(http.StatusOK, gin.H{
+		"id":             jobID,
+		"expires_at":     newExpires,
+		"retention_days": days,
+	})
+}
+
 func (h *Handlers) GetImage(c *gin.Context) {
-	ownerID, _, _ := resolveOwnerContext(c)
+	ownerID, _, _, ok := requireOwnerContext(c)
+	if !ok {
+		return
+	}
 	meta, err := h.store.GetImageFile(ownerID, c.Param("id"), c.Param("img_id"))
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "图片不存在或为无法预览的矢量图"})
@@ -508,7 +592,7 @@ func (h *Handlers) GetImage(c *gin.Context) {
 	if meta.ContentType != "" {
 		c.Header("Content-Type", meta.ContentType)
 	}
-	c.Header("Cache-Control", "private, max-age=300")
+	c.Header("Cache-Control", "private, no-store")
 	c.File(meta.Path)
 }
 
@@ -531,7 +615,10 @@ func (h *Handlers) PatchImage(c *gin.Context) {
 		return
 	}
 
-	ownerID, _, _ := resolveOwnerContext(c)
+	ownerID, _, _, ok := requireOwnerContext(c)
+	if !ok {
+		return
+	}
 	jobID := c.Param("id")
 	imgID := c.Param("img_id")
 	if req.KeepOriginal != nil && *req.KeepOriginal {
@@ -598,6 +685,18 @@ func (h *Handlers) PatchImage(c *gin.Context) {
 		return
 	}
 
+	commonAudit.SetAuditContext(
+		c,
+		config.ModuleKey,
+		"patch_image",
+		commonModels.AuditLevelP2,
+		fmt.Sprintf("编辑图片转译内容: %s/%s", jobID, imgID),
+		"job_image",
+		imgID,
+		jobID+"/"+imgID,
+		nil,
+		gin.H{"status": st.Status, "skipped": st.Skipped, "keep_original": st.KeepOriginal},
+	)
 	c.JSON(http.StatusOK, gin.H{
 		"image":     st,
 		"markdown":  md,
@@ -630,8 +729,12 @@ func (h *Handlers) KeepOriginalsBatch(c *gin.Context) {
 		}
 	}
 
-	ownerID, _, _ := resolveOwnerContext(c)
-	imgs, md, preflight, updated, err := h.store.UpdateImagesBatch(ownerID, c.Param("id"), func(job *Job) int {
+	ownerID, _, _, ok := requireOwnerContext(c)
+	if !ok {
+		return
+	}
+	jobID := c.Param("id")
+	imgs, md, preflight, updated, err := h.store.UpdateImagesBatch(ownerID, jobID, func(job *Job) int {
 		count := 0
 		for _, id := range job.ImageOrder {
 			st := job.Images[id]
@@ -671,6 +774,18 @@ func (h *Handlers) KeepOriginalsBatch(c *gin.Context) {
 		return
 	}
 
+	commonAudit.SetAuditContext(
+		c,
+		config.ModuleKey,
+		"batch_keep_originals",
+		commonModels.AuditLevelP2,
+		fmt.Sprintf("批量切换引用原图(%v): %s (更新 %d 张)", enable, jobID, updated),
+		"job",
+		jobID,
+		jobID,
+		nil,
+		gin.H{"keep_original": enable, "updated_count": updated},
+	)
 	c.JSON(http.StatusOK, gin.H{
 		"images":        imgs,
 		"markdown":      md,
@@ -697,7 +812,10 @@ func (h *Handlers) RetryImage(c *gin.Context) {
 		}
 	}
 
-	ownerID, _, _ := resolveOwnerContext(c)
+	ownerID, _, _, ok := requireOwnerContext(c)
+	if !ok {
+		return
+	}
 	jobID := c.Param("id")
 	imgID := c.Param("img_id")
 	meta, prevState, glossary, err := h.store.SnapshotImageForRetry(ownerID, jobID, imgID)
@@ -768,6 +886,18 @@ func (h *Handlers) RetryImage(c *gin.Context) {
 		return
 	}
 
+	commonAudit.SetAuditContext(
+		c,
+		config.ModuleKey,
+		"retry_image",
+		commonModels.AuditLevelP2,
+		fmt.Sprintf("AI 重转单张图片: %s/%s", jobID, imgID),
+		"job_image",
+		imgID,
+		jobID+"/"+imgID,
+		nil,
+		gin.H{"status": st.Status, "category": st.Category},
+	)
 	c.JSON(http.StatusOK, gin.H{
 		"image":     st,
 		"markdown":  md,
@@ -796,7 +926,10 @@ func (h *Handlers) PolishJobLayout(c *gin.Context) {
 		return
 	}
 
-	ownerID, _, _ := resolveOwnerContext(c)
+	ownerID, _, _, ok := requireOwnerContext(c)
+	if !ok {
+		return
+	}
 	jobID := c.Param("id")
 	docSnap, glossary, err := h.store.BeginLayoutPolish(ownerID, jobID)
 	if err != nil {
@@ -872,6 +1005,18 @@ func (h *Handlers) PolishJobLayout(c *gin.Context) {
 		jobID, time.Since(start).Round(time.Millisecond), len(chunks), len(allOps), applied,
 	)
 
+	commonAudit.SetAuditContext(
+		c,
+		config.ModuleKey,
+		"layout_polish",
+		commonModels.AuditLevelP2,
+		fmt.Sprintf("执行 AI 结构化排版优化: %s (应用 %d 处)", jobID, applied),
+		"job",
+		jobID,
+		jobID,
+		nil,
+		gin.H{"applied_ops": applied, "total_applied": totalApplied},
+	)
 	c.JSON(http.StatusOK, gin.H{
 		"markdown":                  md,
 		"preflight":                 preflight,
@@ -883,7 +1028,10 @@ func (h *Handlers) PolishJobLayout(c *gin.Context) {
 }
 
 func (h *Handlers) RevertJobLayoutPolish(c *gin.Context) {
-	ownerID, _, _ := resolveOwnerContext(c)
+	ownerID, _, _, ok := requireOwnerContext(c)
+	if !ok {
+		return
+	}
 	jobID := c.Param("id")
 	md, preflight, err := h.store.RevertLayoutPolish(ownerID, jobID)
 	if err != nil {
@@ -900,6 +1048,18 @@ func (h *Handlers) RevertJobLayoutPolish(c *gin.Context) {
 		return
 	}
 
+	commonAudit.SetAuditContext(
+		c,
+		config.ModuleKey,
+		"revert_layout_polish",
+		commonModels.AuditLevelP2,
+		fmt.Sprintf("撤销 AI 排版优化: %s", jobID),
+		"job",
+		jobID,
+		jobID,
+		nil,
+		nil,
+	)
 	c.JSON(http.StatusOK, gin.H{
 		"markdown":                  md,
 		"preflight":                 preflight,
@@ -911,7 +1071,10 @@ func (h *Handlers) RevertJobLayoutPolish(c *gin.Context) {
 }
 
 func (h *Handlers) ExportJob(c *gin.Context) {
-	ownerID, _, _ := resolveOwnerContext(c)
+	ownerID, _, _, ok := requireOwnerContext(c)
+	if !ok {
+		return
+	}
 	split := c.Query("split") == "true"
 	bundle := c.Query("bundle") == "true"
 
@@ -964,7 +1127,7 @@ func (h *Handlers) ExportJob(c *gin.Context) {
 		if split {
 			suffix = "-split-bundle.zip"
 		}
-		c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s%s"`, sanitizeHeaderFilename(base), suffix))
+		setDownloadHeaders(c, base+suffix)
 		c.Data(http.StatusOK, "application/zip", buf.Bytes())
 		return
 	}
@@ -993,13 +1156,44 @@ func (h *Handlers) ExportJob(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "关闭 ZIP 失败"})
 			return
 		}
-		c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-split.zip"`, sanitizeHeaderFilename(base)))
+		setDownloadHeaders(c, base+"-split.zip")
 		c.Data(http.StatusOK, "application/zip", buf.Bytes())
 		return
 	}
 
-	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.md"`, sanitizeHeaderFilename(base)))
+	setDownloadHeaders(c, base+".md")
 	c.Data(http.StatusOK, "text/markdown; charset=utf-8", []byte(md))
+}
+
+func setDownloadHeaders(c *gin.Context, filename string) {
+	clean := sanitizeHeaderFilename(filename)
+	if clean == "" {
+		clean = "converted.md"
+	}
+	ascii := toASCIIFilename(clean)
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("Access-Control-Expose-Headers", "Content-Disposition")
+	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, ascii, url.PathEscape(clean)))
+}
+
+func toASCIIFilename(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		if r >= 0x20 && r <= 0x7e && r != '"' && r != '\\' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	out := strings.Trim(b.String(), "._ ")
+	if out == "" {
+		ext := filepath.Ext(name)
+		if ext == "" {
+			ext = ".md"
+		}
+		return "document" + ext
+	}
+	return out
 }
 
 func writeZipFile(zw *zip.Writer, name string, data []byte) error {
@@ -1029,11 +1223,6 @@ func sanitizeHeaderFilename(s string) string {
 	return s
 }
 
-func sanitizeLogField(s string) string {
-	s = strings.NewReplacer("\r", " ", "\n", " ", "\t", " ").Replace(s)
-	return strings.TrimSpace(s)
-}
-
 func formatLogSize(bytes int64) string {
 	if bytes < 1024 {
 		return fmt.Sprintf("%dB", bytes)
@@ -1042,52 +1231,4 @@ func formatLogSize(bytes int64) string {
 		return fmt.Sprintf("%.1fKB", float64(bytes)/1024)
 	}
 	return fmt.Sprintf("%.2fMB", float64(bytes)/(1024*1024))
-}
-
-func extractRequestOperator(c *gin.Context) string {
-	if authHeader := strings.TrimSpace(c.GetHeader("Authorization")); len(authHeader) > 7 && strings.EqualFold(authHeader[:7], "Bearer ") {
-		token := strings.TrimSpace(authHeader[7:])
-		parts := strings.Split(token, ".")
-		if len(parts) == 3 {
-			if payload, err := base64.RawURLEncoding.DecodeString(parts[1]); err == nil {
-				var claims struct {
-					UserID     uint   `json:"user_id"`
-					Username   string `json:"username"`
-					Email      string `json:"email"`
-					Name       string `json:"name"`
-					EmployeeID string `json:"employee_id"`
-					Sub        string `json:"sub"`
-				}
-				if json.Unmarshal(payload, &claims) == nil {
-					name := sanitizeLogField(claims.Name)
-					email := sanitizeLogField(claims.Email)
-					username := sanitizeLogField(claims.Username)
-					empID := sanitizeLogField(claims.EmployeeID)
-					switch {
-					case name != "" && email != "":
-						return fmt.Sprintf("%s(%s)", name, email)
-					case name != "" && empID != "":
-						return fmt.Sprintf("%s(%s)", name, empID)
-					case name != "":
-						return name
-					case username != "":
-						return username
-					case email != "":
-						return email
-					case claims.UserID > 0:
-						return fmt.Sprintf("uid:%d", claims.UserID)
-					case sanitizeLogField(claims.Sub) != "":
-						return sanitizeLogField(claims.Sub)
-					}
-				}
-			}
-		}
-	}
-
-	for _, hdr := range []string{"X-User-Name", "X-User-Email", "X-User", "X-Forwarded-User"} {
-		if v := sanitizeLogField(c.GetHeader(hdr)); v != "" {
-			return v
-		}
-	}
-	return "anonymous"
 }

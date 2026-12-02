@@ -11,6 +11,9 @@ import (
 	"strings"
 	"time"
 
+	commonAudit "code-common/backend/audit"
+	"code-common/backend/configutil"
+	commonModels "code-common/backend/models"
 	commonServer "code-common/backend/server"
 	commonVersion "code-common/backend/version"
 	"code-markdocx/cli"
@@ -64,6 +67,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("[%s] 加载配置失败: %v", config.ServiceName, err)
 	}
+	configutil.EnsureJWTSecret(&cfg.Auth.JWTSecret, config.ServiceName)
 	if cfg.VLM.IsConfigured() {
 		log.Printf("[%s] VLM 已配置: model=%s, base_url=%s, concurrency=%d",
 			config.ServiceName, cfg.VLM.Model, cfg.VLM.BaseURL, cfg.VLM.MaxConcurrency)
@@ -74,6 +78,10 @@ func main() {
 	db, err := models.InitDB(cfg.Database)
 	if err != nil {
 		log.Fatalf("[%s] 初始化数据库失败: %v", config.ServiceName, err)
+	}
+	auditEnabled := db.Migrator().HasTable(&commonModels.SysAuditLog{})
+	if auditEnabled {
+		commonAudit.Init(db)
 	}
 
 	store, err := server.NewJobStore(db, server.StoreOptions{
@@ -101,7 +109,7 @@ func main() {
 		UserAgent:         cfg.VLM.EffectiveUserAgent(),
 		ExtraSystemPrompt: cfg.VLM.ExtraSystemPrompt,
 	})
-	h := server.NewHandlers(cfg, store, vlmClient)
+	h := server.NewHandlers(cfg, store, vlmClient).WithDB(db)
 
 	err = commonServer.Run(commonServer.Options{
 		ServiceName:       config.ServiceName,
@@ -134,6 +142,11 @@ func main() {
 		OnShutdown: func(ctx context.Context) {
 			log.Printf("[%s] 收到停机信号，正在停止运行中任务并保存持久化状态...", config.ServiceName)
 			store.Close()
+			if auditEnabled {
+				if err := commonAudit.Close(ctx); err != nil {
+					log.Printf("[%s] 关闭审计日志队列失败: %v", config.ServiceName, err)
+				}
+			}
 		},
 		RegisterRoutes: func(r *gin.Engine) {
 			server.RegisterRoutes(r, h)

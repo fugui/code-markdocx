@@ -3,7 +3,6 @@ package server_test
 import (
 	"archive/zip"
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"image"
 	"image/color"
@@ -39,6 +38,13 @@ func newTestStore(t *testing.T, dataDir string) *server.JobStore {
 		t.Fatalf("NewJobStore: %v", err)
 	}
 	return store
+}
+
+func serveAuthed(r *gin.Engine, token string, req *http.Request) *httptest.ResponseRecorder {
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	return rec
 }
 
 func buildIntegrationDocx(t *testing.T) []byte {
@@ -84,6 +90,7 @@ func TestEndToEndJobFlow(t *testing.T) {
 	defer vlmSrv.Close()
 
 	cfg := config.DefaultConfig()
+	cfg.Auth.JWTSecret = "test-handler-secret"
 	cfg.Storage.DataDir = t.TempDir()
 	cfg.VLM.BaseURL = vlmSrv.URL
 	cfg.VLM.APIKey = "sk-mock"
@@ -101,6 +108,7 @@ func TestEndToEndJobFlow(t *testing.T) {
 
 	r := gin.New()
 	server.RegisterRoutes(r, server.NewHandlers(cfg, store, vlmClient))
+	tok := signTestJWT(t, cfg.Auth.JWTSecret, 101, "tester", "tester@example.com", "Tester", []string{"user"}, time.Hour)
 
 	// 1. Upload .docx
 	var body bytes.Buffer
@@ -111,8 +119,7 @@ func TestEndToEndJobFlow(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/api/jobs", &body)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := serveAuthed(r, tok, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -126,8 +133,7 @@ func TestEndToEndJobFlow(t *testing.T) {
 	var detail server.JobDetail
 	for i := 0; i < 30; i++ {
 		getReq := httptest.NewRequest(http.MethodGet, "/api/jobs/"+created.ID, nil)
-		getRec := httptest.NewRecorder()
-		r.ServeHTTP(getRec, getReq)
+		getRec := serveAuthed(r, tok, getReq)
 		_ = json.Unmarshal(getRec.Body.Bytes(), &detail)
 		if detail.Status == server.JobDone {
 			break
@@ -143,8 +149,7 @@ func TestEndToEndJobFlow(t *testing.T) {
 
 	// 3. Get image
 	imgReq := httptest.NewRequest(http.MethodGet, "/api/jobs/"+created.ID+"/images/img-001", nil)
-	imgRec := httptest.NewRecorder()
-	r.ServeHTTP(imgRec, imgReq)
+	imgRec := serveAuthed(r, tok, imgReq)
 	if imgRec.Code != http.StatusOK || imgRec.Body.Len() == 0 {
 		t.Fatalf("expected image 200, got %d", imgRec.Code)
 	}
@@ -152,8 +157,7 @@ func TestEndToEndJobFlow(t *testing.T) {
 	// 4. Patch image
 	patchReq := httptest.NewRequest(http.MethodPatch, "/api/jobs/"+created.ID+"/images/img-001", strings.NewReader(`{"mermaid_code":"sequenceDiagram\n  User->>Auth: Token"}`))
 	patchReq.Header.Set("Content-Type", "application/json")
-	patchRec := httptest.NewRecorder()
-	r.ServeHTTP(patchRec, patchReq)
+	patchRec := serveAuthed(r, tok, patchReq)
 	var patchResp struct {
 		Markdown string `json:"markdown"`
 	}
@@ -165,31 +169,27 @@ func TestEndToEndJobFlow(t *testing.T) {
 	// 5. Retry image with mermaid_error
 	retryReq := httptest.NewRequest(http.MethodPost, "/api/jobs/"+created.ID+"/images/img-001/retry", strings.NewReader(`{"mermaid_error":"syntax err","instruction":"fix"}`))
 	retryReq.Header.Set("Content-Type", "application/json")
-	retryRec := httptest.NewRecorder()
-	r.ServeHTTP(retryRec, retryReq)
+	retryRec := serveAuthed(r, tok, retryReq)
 	if retryRec.Code != http.StatusOK {
 		t.Fatalf("retry failed: %d %s", retryRec.Code, retryRec.Body.String())
 	}
 
 	// 6. Export .md and split .zip
 	expReq := httptest.NewRequest(http.MethodGet, "/api/jobs/"+created.ID+"/export", nil)
-	expRec := httptest.NewRecorder()
-	r.ServeHTTP(expRec, expReq)
+	expRec := serveAuthed(r, tok, expReq)
 	if expRec.Code != http.StatusOK || !strings.Contains(expRec.Body.String(), "```mermaid") {
 		t.Fatalf("export md failed: %d", expRec.Code)
 	}
 
 	zipReq := httptest.NewRequest(http.MethodGet, "/api/jobs/"+created.ID+"/export?split=true", nil)
-	zipRec := httptest.NewRecorder()
-	r.ServeHTTP(zipRec, zipReq)
+	zipRec := serveAuthed(r, tok, zipReq)
 	if zipRec.Code != http.StatusOK || zipRec.Header().Get("Content-Type") != "application/zip" {
 		t.Fatalf("export zip failed: %d %s", zipRec.Code, zipRec.Header().Get("Content-Type"))
 	}
 
 	// 7. Delete job
 	delReq := httptest.NewRequest(http.MethodDelete, "/api/jobs/"+created.ID, nil)
-	delRec := httptest.NewRecorder()
-	r.ServeHTTP(delRec, delReq)
+	delRec := serveAuthed(r, tok, delReq)
 	if delRec.Code != http.StatusOK {
 		t.Fatalf("delete failed: %d", delRec.Code)
 	}
@@ -199,6 +199,7 @@ func TestKeepOriginalAndBundleExport(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	cfg := config.DefaultConfig()
+	cfg.Auth.JWTSecret = "test-handler-secret"
 	cfg.Storage.DataDir = t.TempDir()
 	// Leave VLM unconfigured so img-001 initially fails
 
@@ -207,6 +208,7 @@ func TestKeepOriginalAndBundleExport(t *testing.T) {
 
 	r := gin.New()
 	server.RegisterRoutes(r, server.NewHandlers(cfg, store, nil))
+	tok := signTestJWT(t, cfg.Auth.JWTSecret, 102, "tester", "tester@example.com", "Tester", []string{"user"}, time.Hour)
 
 	upload := func(extraFields map[string]string) server.JobDetail {
 		var body bytes.Buffer
@@ -220,8 +222,7 @@ func TestKeepOriginalAndBundleExport(t *testing.T) {
 
 		req := httptest.NewRequest(http.MethodPost, "/api/jobs", &body)
 		req.Header.Set("Content-Type", mw.FormDataContentType())
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, req)
+		rec := serveAuthed(r, tok, req)
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("upload failed: %d %s", rec.Code, rec.Body.String())
 		}
@@ -240,8 +241,7 @@ func TestKeepOriginalAndBundleExport(t *testing.T) {
 
 	batchReq := httptest.NewRequest(http.MethodPost, "/api/jobs/"+job1.ID+"/images/keep-originals", strings.NewReader(`{"keep_original":true}`))
 	batchReq.Header.Set("Content-Type", "application/json")
-	batchRec := httptest.NewRecorder()
-	r.ServeHTTP(batchRec, batchReq)
+	batchRec := serveAuthed(r, tok, batchReq)
 	if batchRec.Code != http.StatusOK {
 		t.Fatalf("batch keep-originals failed: %d %s", batchRec.Code, batchRec.Body.String())
 	}
@@ -268,15 +268,13 @@ func TestKeepOriginalAndBundleExport(t *testing.T) {
 	// 2. Patch toggle off and back on
 	patchOff := httptest.NewRequest(http.MethodPatch, "/api/jobs/"+job1.ID+"/images/img-001", strings.NewReader(`{"keep_original":false}`))
 	patchOff.Header.Set("Content-Type", "application/json")
-	patchOffRec := httptest.NewRecorder()
-	r.ServeHTTP(patchOffRec, patchOff)
+	patchOffRec := serveAuthed(r, tok, patchOff)
 	if patchOffRec.Code != http.StatusOK {
 		t.Fatalf("patch off failed: %d", patchOffRec.Code)
 	}
 	patchOn := httptest.NewRequest(http.MethodPatch, "/api/jobs/"+job1.ID+"/images/img-001", strings.NewReader(`{"keep_original":true}`))
 	patchOn.Header.Set("Content-Type", "application/json")
-	patchOnRec := httptest.NewRecorder()
-	r.ServeHTTP(patchOnRec, patchOn)
+	patchOnRec := serveAuthed(r, tok, patchOn)
 	if patchOnRec.Code != http.StatusOK {
 		t.Fatalf("patch on failed: %d", patchOnRec.Code)
 	}
@@ -284,8 +282,7 @@ func TestKeepOriginalAndBundleExport(t *testing.T) {
 	// 3. Export bundle ZIP (single md + assets/img-001.png)
 	checkZip := func(url string, expectedMD bool) {
 		zReq := httptest.NewRequest(http.MethodGet, url, nil)
-		zRec := httptest.NewRecorder()
-		r.ServeHTTP(zRec, zReq)
+		zRec := serveAuthed(r, tok, zReq)
 		if zRec.Code != http.StatusOK || zRec.Header().Get("Content-Type") != "application/zip" {
 			t.Fatalf("bundle export %s failed: %d %s", url, zRec.Code, zRec.Header().Get("Content-Type"))
 		}
@@ -375,6 +372,7 @@ func TestCreateJobLogsOperatorFileImagesAndLoad(t *testing.T) {
 	defer vlmSrv.Close()
 
 	cfg := config.DefaultConfig()
+	cfg.Auth.JWTSecret = "test-handler-secret"
 	cfg.Storage.DataDir = t.TempDir()
 	cfg.VLM.BaseURL = vlmSrv.URL
 	cfg.VLM.APIKey = "sk-mock"
@@ -398,7 +396,7 @@ func TestCreateJobLogsOperatorFileImagesAndLoad(t *testing.T) {
 	log.SetOutput(&logBuf)
 	defer log.SetOutput(origOut)
 
-	postDocx := func(headers map[string]string) string {
+	postDocx := func(token string) string {
 		var body bytes.Buffer
 		mw := multipart.NewWriter(&body)
 		fw, _ := mw.CreateFormFile("file", "arch.docx")
@@ -407,11 +405,7 @@ func TestCreateJobLogsOperatorFileImagesAndLoad(t *testing.T) {
 
 		req := httptest.NewRequest(http.MethodPost, "/api/jobs", &body)
 		req.Header.Set("Content-Type", mw.FormDataContentType())
-		for k, v := range headers {
-			req.Header.Set(k, v)
-		}
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, req)
+		rec := serveAuthed(r, token, req)
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String())
 		}
@@ -422,11 +416,10 @@ func TestCreateJobLogsOperatorFileImagesAndLoad(t *testing.T) {
 		return detail.ID
 	}
 
-	waitDone := func(id string) {
+	waitDone := func(token, id string) {
 		for i := 0; i < 40; i++ {
 			getReq := httptest.NewRequest(http.MethodGet, "/api/jobs/"+id, nil)
-			getRec := httptest.NewRecorder()
-			r.ServeHTTP(getRec, getReq)
+			getRec := serveAuthed(r, token, getReq)
 			var detail server.JobDetail
 			_ = json.Unmarshal(getRec.Body.Bytes(), &detail)
 			if detail.Status == server.JobDone {
@@ -437,16 +430,17 @@ func TestCreateJobLogsOperatorFileImagesAndLoad(t *testing.T) {
 		t.Fatalf("job %s did not finish in time", id)
 	}
 
-	payloadJSON := `{"name":"张三","email":"zhangsan@example.com","username":"zhangsan"}`
-	jwtToken := "eyJhbGciOiJIUzI1NiJ9." + base64.RawURLEncoding.EncodeToString([]byte(payloadJSON)) + ".sig"
-	job1 := postDocx(map[string]string{"Authorization": "Bearer " + jwtToken})
-	job2 := postDocx(map[string]string{"X-User-Name": "李四"})
-	job3 := postDocx(nil)
+	tok1 := signTestJWT(t, cfg.Auth.JWTSecret, 101, "zhangsan", "zhangsan@example.com", "张三", []string{"user"}, time.Hour)
+	tok2 := signTestJWT(t, cfg.Auth.JWTSecret, 102, "lisi", "", "李四", []string{"user"}, time.Hour)
+	tok3 := signTestJWT(t, cfg.Auth.JWTSecret, 103, "", "", "", []string{"user"}, time.Hour)
+	job1 := postDocx(tok1)
+	job2 := postDocx(tok2)
+	job3 := postDocx(tok3)
 
-	waitDone(job1)
-	waitDone(job2)
-	waitDone(job3)
-	// Allow the log.Printf right after MutateJob(JobDone) to flush
+	waitDone(tok1, job1)
+	waitDone(tok2, job2)
+	waitDone(tok3, job3)
+	// Allow the log.Printf right after MutateJobSystem(JobDone) to flush
 	time.Sleep(30 * time.Millisecond)
 
 	logs := logBuf.String()
@@ -461,7 +455,7 @@ func TestCreateJobLogsOperatorFileImagesAndLoad(t *testing.T) {
 		"[code-markdocx] 转换完成:",
 		"status=done",
 		"user=李四",
-		"user=anonymous",
+		"user=uid:103",
 	} {
 		if !strings.Contains(logs, want) {
 			t.Fatalf("expected log output to contain %q, got:\n%s", want, logs)
@@ -505,6 +499,7 @@ func TestCodePolishNoImageDocxAndCodeScreenshotPatch(t *testing.T) {
 	defer vlmSrv.Close()
 
 	cfg := config.DefaultConfig()
+	cfg.Auth.JWTSecret = "test-handler-secret"
 	cfg.Storage.DataDir = t.TempDir()
 	cfg.VLM.BaseURL = vlmSrv.URL
 	cfg.VLM.APIKey = "sk-mock"
@@ -522,6 +517,7 @@ func TestCodePolishNoImageDocxAndCodeScreenshotPatch(t *testing.T) {
 
 	r := gin.New()
 	server.RegisterRoutes(r, server.NewHandlers(cfg, store, vlmClient))
+	tok := signTestJWT(t, cfg.Auth.JWTSecret, 104, "coder", "coder@example.com", "Coder", []string{"user"}, time.Hour)
 
 	// Build a docx with zero-indent monospace Go code and NO images
 	var buf bytes.Buffer
@@ -546,8 +542,7 @@ func TestCodePolishNoImageDocxAndCodeScreenshotPatch(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/api/jobs", &body)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := serveAuthed(r, tok, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -558,8 +553,7 @@ func TestCodePolishNoImageDocxAndCodeScreenshotPatch(t *testing.T) {
 	var detail server.JobDetail
 	for i := 0; i < 40; i++ {
 		getReq := httptest.NewRequest(http.MethodGet, "/api/jobs/"+created.ID, nil)
-		getRec := httptest.NewRecorder()
-		r.ServeHTTP(getRec, getReq)
+		getRec := serveAuthed(r, tok, getReq)
 		_ = json.Unmarshal(getRec.Body.Bytes(), &detail)
 		if detail.Status == server.JobDone {
 			break
@@ -582,16 +576,14 @@ func TestCodePolishNoImageDocxAndCodeScreenshotPatch(t *testing.T) {
 
 	req2 := httptest.NewRequest(http.MethodPost, "/api/jobs", &body2)
 	req2.Header.Set("Content-Type", mw2.FormDataContentType())
-	rec2 := httptest.NewRecorder()
-	r.ServeHTTP(rec2, req2)
+	rec2 := serveAuthed(r, tok, req2)
 	var created2 server.JobDetail
 	_ = json.Unmarshal(rec2.Body.Bytes(), &created2)
 
 	var detail2 server.JobDetail
 	for i := 0; i < 40; i++ {
 		getReq := httptest.NewRequest(http.MethodGet, "/api/jobs/"+created2.ID, nil)
-		getRec := httptest.NewRecorder()
-		r.ServeHTTP(getRec, getReq)
+		getRec := serveAuthed(r, tok, getReq)
 		_ = json.Unmarshal(getRec.Body.Bytes(), &detail2)
 		if detail2.Status == server.JobDone {
 			break
@@ -604,8 +596,7 @@ func TestCodePolishNoImageDocxAndCodeScreenshotPatch(t *testing.T) {
 
 	patchReq := httptest.NewRequest(http.MethodPatch, "/api/jobs/"+created2.ID+"/images/img-001", strings.NewReader(`{"category":"code_screenshot","code_language":"go","code_content":"package main"}`))
 	patchReq.Header.Set("Content-Type", "application/json")
-	patchRec := httptest.NewRecorder()
-	r.ServeHTTP(patchRec, patchReq)
+	patchRec := serveAuthed(r, tok, patchReq)
 	if patchRec.Code != http.StatusOK || !strings.Contains(patchRec.Body.String(), "package main") {
 		t.Fatalf("patch code_screenshot failed: %d %s", patchRec.Code, patchRec.Body.String())
 	}
@@ -626,6 +617,7 @@ func TestLayoutPolishAndRevertFlow(t *testing.T) {
 	defer vlmSrv.Close()
 
 	cfg := config.DefaultConfig()
+	cfg.Auth.JWTSecret = "test-handler-secret"
 	cfg.Storage.DataDir = t.TempDir()
 	cfg.VLM.BaseURL = vlmSrv.URL
 	cfg.VLM.APIKey = "sk-mock"
@@ -643,6 +635,7 @@ func TestLayoutPolishAndRevertFlow(t *testing.T) {
 
 	r := gin.New()
 	server.RegisterRoutes(r, server.NewHandlers(cfg, store, vlmClient))
+	tok := signTestJWT(t, cfg.Auth.JWTSecret, 105, "layout", "layout@example.com", "LayoutUser", []string{"user"}, time.Hour)
 
 	var docxBuf bytes.Buffer
 	zw := zip.NewWriter(&docxBuf)
@@ -671,8 +664,7 @@ func TestLayoutPolishAndRevertFlow(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/api/jobs", &body)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	rec := serveAuthed(r, tok, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -686,8 +678,7 @@ func TestLayoutPolishAndRevertFlow(t *testing.T) {
 	var detail server.JobDetail
 	for i := 0; i < 40; i++ {
 		getReq := httptest.NewRequest(http.MethodGet, "/api/jobs/"+created.ID, nil)
-		getRec := httptest.NewRecorder()
-		r.ServeHTTP(getRec, getReq)
+		getRec := serveAuthed(r, tok, getReq)
 		_ = json.Unmarshal(getRec.Body.Bytes(), &detail)
 		if detail.Status == server.JobDone {
 			break
@@ -703,8 +694,7 @@ func TestLayoutPolishAndRevertFlow(t *testing.T) {
 
 	// 2. Revert layout polish
 	revReq := httptest.NewRequest(http.MethodPost, "/api/jobs/"+created.ID+"/layout-polish/revert", nil)
-	revRec := httptest.NewRecorder()
-	r.ServeHTTP(revRec, revReq)
+	revRec := serveAuthed(r, tok, revReq)
 	if revRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on revert, got %d: %s", revRec.Code, revRec.Body.String())
 	}
@@ -719,16 +709,14 @@ func TestLayoutPolishAndRevertFlow(t *testing.T) {
 
 	// Second revert without snapshot returns 400
 	revReq2 := httptest.NewRequest(http.MethodPost, "/api/jobs/"+created.ID+"/layout-polish/revert", nil)
-	revRec2 := httptest.NewRecorder()
-	r.ServeHTTP(revRec2, revReq2)
+	revRec2 := serveAuthed(r, tok, revReq2)
 	if revRec2.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 on duplicate revert, got %d", revRec2.Code)
 	}
 
 	// 3. Manual layout-polish endpoint
 	polReq := httptest.NewRequest(http.MethodPost, "/api/jobs/"+created.ID+"/layout-polish", nil)
-	polRec := httptest.NewRecorder()
-	r.ServeHTTP(polRec, polReq)
+	polRec := serveAuthed(r, tok, polReq)
 	if polRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on manual layout-polish, got %d: %s", polRec.Code, polRec.Body.String())
 	}
