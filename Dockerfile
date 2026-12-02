@@ -11,10 +11,15 @@ RUN cd /build/code-markdocx/frontend && npm run build
 
 FROM golang:1.26-alpine AS backend-builder
 WORKDIR /build
+ARG VERSION=dev
+ARG COMMIT=unknown
+ARG BUILDTIME=unknown
 COPY code-common/backend /build/code-common/backend
 COPY code-markdocx /build/code-markdocx
 COPY --from=frontend-builder /build/code-markdocx/frontend/dist /build/code-markdocx/frontend/dist
-RUN cd /build/code-markdocx && CGO_ENABLED=0 go build -o /out/code-markdocx-server .
+RUN cd /build/code-markdocx && CGO_ENABLED=0 go build \
+    -ldflags "-X 'code-common/backend/version.Version=${VERSION}' -X 'code-common/backend/version.CommitID=${COMMIT}' -X 'code-common/backend/version.BuildTime=${BUILDTIME}'" \
+    -o /out/code-markdocx-server .
 
 # Slim image (pure Go binary, zero external runtime dependencies)
 FROM debian:bookworm-slim AS slim

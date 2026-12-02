@@ -12,6 +12,7 @@ import (
 	"time"
 
 	commonServer "code-common/backend/server"
+	commonVersion "code-common/backend/version"
 	"code-markdocx/cli"
 	"code-markdocx/config"
 	"code-markdocx/pkg/vlm"
@@ -23,12 +24,6 @@ import (
 //go:embed all:frontend/dist
 var frontendFS embed.FS
 
-var (
-	Version   = "dev"
-	CommitID  = "unknown"
-	BuildTime = "unknown"
-)
-
 func securityHeadersMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Writer.Header().Set("X-Content-Type-Options", "nosniff")
@@ -39,14 +34,14 @@ func securityHeadersMiddleware() gin.HandlerFunc {
 }
 
 func main() {
-	config.AppVersion = Version
+	config.AppVersion = commonVersion.Short()
 
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "convert":
 			os.Exit(cli.RunConvert(os.Args[2:]))
 		case "version":
-			fmt.Printf("%s Version=%s Commit=%s BuildTime=%s\n", config.ServiceName, Version, CommitID, BuildTime)
+			commonVersion.PrintCLI(config.ServiceName)
 			return
 		case "serve":
 			os.Args = append([]string{os.Args[0]}, os.Args[2:]...)
@@ -54,10 +49,15 @@ func main() {
 	}
 
 	configPath := flag.String("config", "config.yaml", "配置文件路径")
+	showVersion := flag.Bool("version", false, "显示版本信息并退出")
 	flag.Parse()
 
-	log.Printf("[%s] 启动无状态文档转换子服务 (Version=%s, Commit=%s, BuildTime=%s)",
-		config.ServiceName, Version, CommitID, BuildTime)
+	if *showVersion {
+		commonVersion.PrintCLI(config.ServiceName)
+		os.Exit(0)
+	}
+
+	commonVersion.LogStartup(config.ServiceName, "启动无状态文档转换子服务")
 
 	cfg, err := config.LoadConfig(*configPath)
 	if err != nil {

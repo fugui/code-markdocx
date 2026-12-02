@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	commonVersion "code-common/backend/version"
 	"code-markdocx/config"
 	"code-markdocx/pkg/docxparser"
 	"code-markdocx/pkg/imgprep"
@@ -60,9 +61,13 @@ func RegisterRoutes(r *gin.Engine, h *Handlers) {
 }
 
 func (h *Handlers) Health(c *gin.Context) {
+	info := commonVersion.Get()
 	c.JSON(http.StatusOK, gin.H{
 		"status":            "ok",
 		"version":           config.AppVersion,
+		"commit_id":         info.CommitID,
+		"build_time":        info.BuildTime,
+		"full_version":      info.Full,
 		"vlm_configured":    h.cfg.VLM.IsConfigured(),
 		"vlm_model":         h.cfg.VLM.Model,
 		"soffice_available": imgprep.DetectSoffice(h.cfg.Convert.SofficePath) != "",
