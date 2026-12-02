@@ -1,14 +1,17 @@
 import { MODULE_BASE_PATH } from '../constants';
 import type {
   BatchImagesMutationResponse,
+  CurrentUserInfo,
   DiagramCategory,
   DiagramType,
+  ExtendRetentionResponse,
   HealthInfo,
   ImageMutationResponse,
   JobDetail,
-  JobSummary,
+  JobListResponse,
   LayoutPolishResponse,
 } from '../types/api';
+import { parseContentDispositionFilename } from '../utils/markdocxUtils';
 
 export function getApiBaseUrl(): string {
   if (
@@ -60,22 +63,118 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   return (await resp.json()) as T;
 }
 
+export interface FetchJobsParams {
+  page?: number;
+  page_size?: number;
+  q?: string;
+  status?: string;
+}
+
 export function fetchHealth(): Promise<HealthInfo> {
   return requestJson<HealthInfo>('/health');
 }
 
-export function fetchJobs(): Promise<{ jobs: JobSummary[] }> {
-  return requestJson<{ jobs: JobSummary[] }>('/jobs');
+export function fetchCurrentUser(): Promise<CurrentUserInfo> {
+  return requestJson<CurrentUserInfo>('/auth/me');
+}
+
+export function fetchJobs(params: FetchJobsParams = {}): Promise<JobListResponse> {
+  const qs = new URLSearchParams();
+  if (params.page && params.page > 0) {
+    qs.set('page', String(params.page));
+  }
+  if (params.page_size && params.page_size > 0) {
+    qs.set('page_size', String(params.page_size));
+  }
+  if (params.q && params.q.trim()) {
+    qs.set('q', params.q.trim());
+  }
+  if (params.status && params.status !== 'all') {
+    qs.set('status', params.status);
+  }
+  const suffix = qs.toString();
+  return requestJson<JobListResponse>(suffix ? `/jobs?${suffix}` : '/jobs');
 }
 
 export function fetchJobDetail(jobId: string): Promise<JobDetail> {
   return requestJson<JobDetail>(`/jobs/${encodeURIComponent(jobId)}`);
 }
 
+export function extendJobRetention(jobId: string): Promise<ExtendRetentionResponse> {
+  return requestJson<ExtendRetentionResponse>(`/jobs/${encodeURIComponent(jobId)}/extend`, {
+    method: 'POST',
+  });
+}
+
 export function deleteJob(jobId: string): Promise<{ deleted: boolean }> {
   return requestJson<{ deleted: boolean }>(`/jobs/${encodeURIComponent(jobId)}`, {
     method: 'DELETE',
   });
+}
+
+export async function fetchAuthenticatedBlob(url: string, signal?: AbortSignal): Promise<Blob> {
+  const resp = await fetch(url, { signal });
+  if (!resp.ok) {
+    let msg = `请求失败 (${resp.status})`;
+    try {
+      const body = (await resp.json()) as { error?: string };
+      if (body.error) {
+        msg = body.error;
+      }
+    } catch {
+      // ignore non-json
+    }
+    throw new Error(msg);
+  }
+  return resp.blob();
+}
+
+export async function downloadJobExport(
+  jobId: string,
+  opts: boolean | ExportUrlOptions = false,
+  fallbackBase = 'converted',
+): Promise<void> {
+  const normalized: ExportUrlOptions = typeof opts === 'boolean' ? { split: opts } : opts;
+  const url = getExportUrl(jobId, normalized);
+  const resp = await fetch(url);
+  if (!resp.ok) {
+    let msg = `导出失败 (${resp.status})`;
+    try {
+      const body = (await resp.json()) as { error?: string };
+      if (body.error) {
+        msg = body.error;
+      }
+    } catch {
+      // ignore non-json
+    }
+    throw new Error(msg);
+  }
+
+  const blob = await resp.blob();
+  const base = fallbackBase.replace(/\.docx$/i, '') || 'converted';
+  const defaultSuffix = normalized.bundle
+    ? normalized.split
+      ? '-split-bundle.zip'
+      : '-bundle.zip'
+    : normalized.split
+      ? '-split.zip'
+      : '.md';
+  const filename = parseContentDispositionFilename(
+    resp.headers.get('Content-Disposition'),
+    `${base}${defaultSuffix}`,
+  );
+
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = objectUrl;
+  anchor.download = filename;
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  window.setTimeout(() => {
+    URL.revokeObjectURL(objectUrl);
+  }, 1000);
 }
 
 export interface CreateJobParams {

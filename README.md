@@ -1,11 +1,11 @@
 # Code-Markdocx — Word (.docx) 转 Markdown & UML 转 Mermaid 工作台
 
-面向 `code-archdoc` 与企业研发文档的轻量级、**零数据库、零登录、单二进制** `.docx → Markdown` 智能转换子系统（同时支持 CLI 批量模式与 `code-bench` 微前端集成）。
+面向 `code-archdoc` 与企业研发文档的轻量级、**支持用户隔离与 30 天持久化**的 `.docx → Markdown` 智能转换子系统（兼容 CLI 零数据库离线批量模式与 `code-bench` 微前端集成）。
 
 ## 核心特性
 
 1. **纯 Go 确定性 `.docx` 解析 (`CGO_ENABLED=0`)**：
-   - 基于标准库解压与 XML 流式解析，提取标题层级、有序/无序列表、合并单元格表格与行内格式。
+   - 基于标准库解压与 XML 流式解析，提取标题层级、有序/无序列表、合并单元格表格、代码块与行内格式。
    - 自动去噪：过滤 Word 自动目录 (TOC)、文首修订记录表、重复小图标/页眉 Logo，并保留图片前后正文上下文与图注。
    - EMF/WMF 矢量图：若环境安装 LibreOffice (`soffice`) 则自动转 PNG，未安装则在界面显式标黄提示降级。
 2. **多模态 VLM 分类转译（静态 `config.yaml` 配置）**：
@@ -13,10 +13,14 @@
      - `uml_diagram` → Mermaid (`sequenceDiagram` / `classDiagram` / `stateDiagram-v2` / `erDiagram` / `flowchart`) + 中文摘要
      - `complex_arch` → 控制节点规模的高层骨架 Mermaid + 结构化要点说明
      - `table_screenshot` → OCR 还原为 GFM Markdown 表格
+     - `code_screenshot` → 识别代码块语言与格式
      - `ui_or_decorative` → 建议跳过
-3. **图文对照审阅与 `mermaid.parse()` 语法一键修复**：
+3. **图文对照审阅、规则排版规整与 AI 结构化排版**：
    - 左侧原图放大对照，右侧实时渲染 Mermaid；前端自动校验语法并在出错时提供「AI 一键修复」和「指令重转」。
-   - 内建 `code-archdoc` 合规预检（512 KB 体积预警、Token 估算、零 Base64、疑似凭据提醒，支持按二级标题拆分导出 `.zip`）。
+   - 支持规则自动规整与可选 AI 排版优化（支持跨重启撤销），内建 `code-archdoc` 合规预检（512 KB 体积预警、Token 估算、零 Base64、疑似凭据提醒，支持按二级标题拆分及含原图打包导出 `.zip`）。
+4. **用户隔离与 30 天持久化保留**：
+   - **Owner-Only 严格隔离**：Web 服务全面接入平台统一 JWT 鉴权（`code-common/backend/auth`），每个用户仅可见、可编辑、可导出自己上传的历史文档（非属主访问统一返回 `404`）。
+   - **30 天持久化与按用户配额**：元数据与文本存 PostgreSQL（`markdocx_jobs` / `markdocx_job_images`），原图与中间 IR（`doc_ir.json.gz`）持久保存至 `storage.data_dir`，默认保留 **30 天**，支持历史文档继续审阅、顺延 30 天、检索分页及服务重启自动恢复。
 
 ## 快速开始
 
@@ -24,16 +28,19 @@
 
 ```bash
 cp config.yaml.example config.yaml
-# 编辑 config.yaml 填入 vlm.base_url / vlm.api_key / vlm.model（修改需重启进程）
+# 编辑 config.yaml 填入：
+# - database.*（与 code-bench 共享 PostgreSQL，服务仅迁移 markdocx_* 自有表）
+# - auth.jwt_secret（接入 code-bench 时必须保持完全一致）
+# - vlm.base_url / vlm.api_key / vlm.model
 
 make build
 ./code-markdocx-server -config config.yaml
 ```
 
-- 独立访问：`http://127.0.0.1:8105`（无登录门槛）
-- 集成到 `code-bench`：在 `code-bench/config.yaml` 的 `gateways` 注册 `markdocx: { url: "http://127.0.0.1:8105", ... }` 后即可在门户侧边栏直接打开。
+- 集成到 `code-bench`：在 `code-bench/config.yaml` 的 `gateways` 注册 `markdocx: { url: "http://127.0.0.1:8105", ... }`，确保两端 `auth.jwt_secret` 与 `database` 配置对齐。
+- 独立访问：`http://127.0.0.1:8105`（需开启 `auth.standalone_mode: true` 并配置共享库 `users` 表）。
 
-### 2. CLI 批量转换
+### 2. CLI 离线批量转换（零数据库、零登录依赖）
 
 ```bash
 # 带 VLM 转译并输出离线图文对照 HTML
@@ -46,8 +53,8 @@ make build
 ## 质量门禁
 
 ```bash
-make lint-arch   # 校验 pkg/* 零 Web/DB 框架依赖
-make test        # 运行 Go 全量单测 (-race) 与前端纯函数单测
+make lint-arch   # 校验 pkg/* 零 Web/DB 框架依赖与前端弹层安全规范
+make test        # 运行 Go 全量单测 (-race，建议设置 TEST_DB_DSN) 与前端纯函数单测
 make lint        # TypeScript 严格检查与 ESLint
 make build       # 构建前端联邦模块与 CGO_ENABLED=0 单二进制
 ```

@@ -1,10 +1,20 @@
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { FileCode2, ListChecks, Moon, Sun, UploadCloud } from 'lucide-react';
-import { ErrorBoundary, ToastProvider, setupFetchInterceptor, useTheme } from '@code/common';
+import { FileCode2, ListChecks, Loader2, LogOut, Moon, Sun, UploadCloud } from 'lucide-react';
+import {
+  AUTH_TOKEN_KEY,
+  ConfirmProvider,
+  ErrorBoundary,
+  ToastProvider,
+  UnifiedLogin,
+  setupFetchInterceptor,
+  useTheme,
+} from '@code/common';
+import { fetchCurrentUser } from './api/client';
 import { MODULE_BASE_PATH, MODULE_TITLE } from './constants';
 import { JobsPage } from './pages/JobsPage';
 import { WorkbenchPage } from './pages/WorkbenchPage';
+import type { CurrentUserInfo } from './types/api';
 
 setupFetchInterceptor({ appPrefix: MODULE_BASE_PATH });
 
@@ -50,6 +60,63 @@ const StandaloneShell: React.FC = () => {
   const { theme, toggleTheme } = useTheme('light');
   const isJobs = location.pathname === '/jobs';
 
+  const [checkingAuth, setCheckingAuth] = useState(true);
+  const [currentUser, setCurrentUser] = useState<CurrentUserInfo | null>(null);
+
+  const verifyAuth = useCallback(async () => {
+    const token = localStorage.getItem(AUTH_TOKEN_KEY);
+    if (!token) {
+      setCurrentUser(null);
+      setCheckingAuth(false);
+      return;
+    }
+    try {
+      const me = await fetchCurrentUser();
+      setCurrentUser(me);
+    } catch {
+      setCurrentUser(null);
+    } finally {
+      setCheckingAuth(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void verifyAuth();
+    const handleAuthChange = () => {
+      void verifyAuth();
+    };
+    window.addEventListener('auth-change', handleAuthChange);
+    return () => window.removeEventListener('auth-change', handleAuthChange);
+  }, [verifyAuth]);
+
+  const handleLogout = () => {
+    localStorage.removeItem(AUTH_TOKEN_KEY);
+    setCurrentUser(null);
+    window.dispatchEvent(new Event('auth-change'));
+  };
+
+  if (checkingAuth) {
+    return (
+      <div className="code-markdocx-root is-standalone">
+        <div className="code-markdocx-empty">
+          <Loader2 size={24} className="code-markdocx-spin" />
+          <span>正在校验登录状态...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <UnifiedLogin
+        systemName={MODULE_TITLE}
+        systemSubtitle="文档转译 · 私有留存 30 天"
+        systemDesc="所有转换文档均按个人账号严格隔离存储，支持 30 天内随时回看、AI 排版与打包导出。"
+        onLoginSuccess={() => void verifyAuth()}
+      />
+    );
+  }
+
   return (
     <div className="code-markdocx-root is-standalone">
       <header className="code-markdocx-topbar">
@@ -72,8 +139,19 @@ const StandaloneShell: React.FC = () => {
             className={`code-markdocx-nav-link ${isJobs ? 'is-active' : ''}`}
           >
             <ListChecks size={15} />
-            <span>临时任务</span>
+            <span>历史文档</span>
           </Link>
+          <span className="code-markdocx-user-badge" title={currentUser.email || currentUser.username}>
+            {currentUser.name || currentUser.username}
+          </span>
+          <button
+            type="button"
+            className="code-markdocx-btn is-ghost is-sm"
+            onClick={handleLogout}
+            title="退出登录"
+          >
+            <LogOut size={15} />
+          </button>
           <button
             type="button"
             className="code-markdocx-btn is-ghost is-sm"
@@ -103,7 +181,9 @@ export const App: React.FC<AppProps> = ({ isEmbedded = false }) => {
     return (
       <ErrorBoundary title="Word 转 Markdown 子应用异常">
         <ToastProvider>
-          <EmbeddedRoutes />
+          <ConfirmProvider>
+            <EmbeddedRoutes />
+          </ConfirmProvider>
         </ToastProvider>
       </ErrorBoundary>
     );
@@ -112,9 +192,11 @@ export const App: React.FC<AppProps> = ({ isEmbedded = false }) => {
   return (
     <ErrorBoundary title="Word 转 Markdown 运行异常">
       <ToastProvider>
-        <BrowserRouter>
-          <StandaloneShell />
-        </BrowserRouter>
+        <ConfirmProvider>
+          <BrowserRouter>
+            <StandaloneShell />
+          </BrowserRouter>
+        </ConfirmProvider>
       </ToastProvider>
     </ErrorBoundary>
   );

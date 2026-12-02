@@ -1317,3 +1317,96 @@
     transform: rotate(360deg);
   }
 }
+
+.code-markdocx-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.code-markdocx-job-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.code-markdocx-user-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.25rem 0.65rem;
+  border-radius: var(--radius-full);
+  background: var(--color-bg-muted);
+  color: var(--color-text-primary);
+  border: 1px solid var(--color-border-primary);
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.code-markdocx-quota-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 1rem;
+  padding: 0.75rem 0.9rem;
+  margin-bottom: 0.75rem;
+  border-radius: var(--radius-md);
+  background: var(--color-bg-muted);
+  border: 1px solid var(--color-border-subtle);
+}
+
+.code-markdocx-quota-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.code-markdocx-quota-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+}
+
+.code-markdocx-quota-label strong {
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+.code-markdocx-quota-track {
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-subtle);
+  overflow: hidden;
+}
+
+.code-markdocx-quota-fill {
+  height: 100%;
+  border-radius: var(--radius-full);
+  background: var(--color-primary);
+  transition: width 0.2s ease;
+}
+
+.code-markdocx-quota-fill.is-warn {
+  background: var(--color-warning);
+}
+
+.code-markdocx-img-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 120px;
+  padding: 1rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-muted);
+  color: var(--color-text-secondary);
+  font-size: 0.82rem;
+}
+
+.code-markdocx-img-placeholder.is-error {
+  color: var(--color-danger);
+  background: var(--color-danger-subtle);
+}

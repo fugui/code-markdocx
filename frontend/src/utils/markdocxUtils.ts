@@ -468,3 +468,66 @@ export function tokenizeInlineMarkdown(text: string, depth = 0): InlineToken[] {
   }
   return tokens;
 }
+
+export interface RetentionBadgeInfo {
+  label: string;
+  tone: 'normal' | 'warning' | 'danger';
+}
+
+export function formatRemainingRetention(
+  expiresAt: string,
+  nowMs: number = Date.now(),
+): RetentionBadgeInfo {
+  const expMs = Date.parse(expiresAt);
+  if (Number.isNaN(expMs)) {
+    return { label: '未知到期时间', tone: 'warning' };
+  }
+  const diffMs = expMs - nowMs;
+  if (diffMs <= 0) {
+    return { label: '即将清理', tone: 'danger' };
+  }
+  const hours = Math.ceil(diffMs / (1000 * 60 * 60));
+  if (hours < 24) {
+    return { label: `剩 ${Math.max(1, hours)} 小时`, tone: 'danger' };
+  }
+  const days = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
+  if (days <= 5) {
+    return { label: `剩 ${days} 天`, tone: 'warning' };
+  }
+  return { label: `剩 ${days} 天`, tone: 'normal' };
+}
+
+export function parseContentDispositionFilename(
+  header: string | null,
+  fallback: string,
+): string {
+  if (!header) {
+    return fallback;
+  }
+  const utf8Match = header.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+  if (utf8Match && utf8Match[1]) {
+    try {
+      const decoded = decodeURIComponent(utf8Match[1].trim().replace(/^["']|["']$/g, ''));
+      if (decoded) {
+        return decoded;
+      }
+    } catch {
+      // ignore malformed percent encoding
+    }
+  }
+  const asciiMatch = header.match(/filename\s*=\s*"([^"]+)"/i) ?? header.match(/filename\s*=\s*([^;]+)/i);
+  if (asciiMatch && asciiMatch[1]) {
+    const cleaned = asciiMatch[1].trim().replace(/^["']|["']$/g, '');
+    if (cleaned) {
+      return cleaned;
+    }
+  }
+  return fallback;
+}
+
+export function computeQuotaPercent(used: number, max: number): number {
+  if (max <= 0 || used <= 0) {
+    return 0;
+  }
+  return Math.min(100, Math.round((used / max) * 100));
+}

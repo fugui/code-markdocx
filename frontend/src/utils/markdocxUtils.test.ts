@@ -3,6 +3,7 @@ import test from 'node:test';
 import type { ImageState, PreflightReport } from '../types/api.ts';
 import {
   collectPreflightIssues,
+  computeQuotaPercent,
   computeScrollTargetTop,
   countSyntaxErrors,
   extractHeadings,
@@ -10,8 +11,10 @@ import {
   findActiveHeadingId,
   formatAutoPolishSummary,
   formatBytes,
+  formatRemainingRetention,
   getPreflightStatusLevel,
   isUnconvertedWithImage,
+  parseContentDispositionFilename,
   resolveAssetImageUrl,
   tokenizeInlineMarkdown,
 } from './markdocxUtils.ts';
@@ -353,4 +356,46 @@ test('formatAutoPolishSummary formats non-zero rule formatting stats cleanly', (
     }),
     '规则自动规整：标题 +3 · 列表 +2 · 提示框 +1 · 行内格式 +4',
   );
+});
+
+test('formatRemainingRetention formats expired, hours, warning days, and normal days', () => {
+  const now = Date.parse('2026-12-01T00:00:00Z');
+  assert.deepEqual(formatRemainingRetention('2026-11-30T23:00:00Z', now), {
+    label: '即将清理',
+    tone: 'danger',
+  });
+  assert.deepEqual(formatRemainingRetention('2026-12-01T06:00:00Z', now), {
+    label: '剩 6 小时',
+    tone: 'danger',
+  });
+  assert.deepEqual(formatRemainingRetention('2026-12-04T00:00:00Z', now), {
+    label: '剩 3 天',
+    tone: 'warning',
+  });
+  assert.deepEqual(formatRemainingRetention('2026-12-31T00:00:00Z', now), {
+    label: '剩 30 天',
+    tone: 'normal',
+  });
+});
+
+test('parseContentDispositionFilename parses RFC 5987 UTF-8 and ASCII headers safely', () => {
+  assert.equal(
+    parseContentDispositionFilename(
+      `attachment; filename="____.md"; filename*=UTF-8''%E6%9E%B6%E6%9E%84%E8%AE%BE%E8%AE%A1.md`,
+      'fallback.md',
+    ),
+    '架构设计.md',
+  );
+  assert.equal(
+    parseContentDispositionFilename(`attachment; filename="arch-bundle.zip"`, 'fallback.zip'),
+    'arch-bundle.zip',
+  );
+  assert.equal(parseContentDispositionFilename(null, 'fallback.md'), 'fallback.md');
+});
+
+test('computeQuotaPercent clamps values cleanly between 0 and 100', () => {
+  assert.equal(computeQuotaPercent(0, 100), 0);
+  assert.equal(computeQuotaPercent(25, 100), 25);
+  assert.equal(computeQuotaPercent(150, 100), 100);
+  assert.equal(computeQuotaPercent(10, 0), 0);
 });

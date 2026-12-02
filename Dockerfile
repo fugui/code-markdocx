@@ -25,6 +25,8 @@ RUN cd /build/code-markdocx && CGO_ENABLED=0 go build \
 FROM debian:bookworm-slim AS slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
+RUN mkdir -p /app/data
+VOLUME ["/app/data"]
 COPY --from=backend-builder /out/code-markdocx-server /app/code-markdocx-server
 COPY code-markdocx/config.yaml.example /app/config.yaml
 EXPOSE 8105

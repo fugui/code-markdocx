@@ -33,6 +33,11 @@ export interface HealthInfo {
   soffice_available: boolean;
   max_upload_mb: number;
   ref_doc_max_bytes: number;
+  retention_days?: number;
+  auth_required?: boolean;
+  standalone_mode?: boolean;
+  max_jobs_per_user?: number;
+  max_storage_mb_per_user?: number;
 }
 
 export interface NoiseStats {
@@ -136,12 +141,45 @@ export interface JobSummary {
   progress_total: number;
   image_count: number;
   byte_size: number;
+  storage_bytes?: number;
   noise_stats: NoiseStats;
+}
+
+export interface UserQuotaInfo {
+  used_jobs: number;
+  max_jobs: number;
+  used_bytes: number;
+  max_bytes: number;
+  retention_days: number;
+}
+
+export interface JobListResponse {
+  jobs: JobSummary[];
+  total: number;
+  page: number;
+  page_size: number;
+  quota: UserQuotaInfo;
+}
+
+export interface ExtendRetentionResponse {
+  id: string;
+  expires_at: string;
+  retention_days: number;
+}
+
+export interface CurrentUserInfo {
+  user_id: number;
+  username: string;
+  name: string;
+  email: string;
+  employee_id?: string;
+  roles: string[];
 }
 
 export interface JobDetail {
   id: string;
   filename: string;
+  owner_name?: string;
   glossary_hints: string;
   options: JobOptions;
   status: JobStatus;
@@ -156,6 +194,7 @@ export interface JobDetail {
   layout_polished?: boolean;
   layout_polish_applied_ops?: number;
   layout_polish_summary?: string;
+  storage_bytes?: number;
   images: ImageState[];
   markdown: string;
   preflight: PreflightReport;

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
+  Clock,
   FileText,
   Image as ImageIcon,
   Images,
@@ -11,9 +12,9 @@ import {
 import { useToast } from '@code/common';
 import {
   createJob,
+  extendJobRetention,
   fetchHealth,
   fetchJobDetail,
-  getImageUrl,
   keepOriginalsBatch,
   patchImage,
   polishJobLayout,
@@ -27,10 +28,12 @@ import { ImageReviewCard } from '../components/ImageReviewCard';
 import { MarkdownPreview } from '../components/MarkdownPreview';
 import { PreflightBanner } from '../components/PreflightBanner';
 import { UploadDropzone } from '../components/UploadDropzone';
+import { useAuthAssetUrlMap } from '../hooks/useAuthBlobUrl';
 import type { HealthInfo, JobDetail } from '../types/api';
 import {
   countSyntaxErrors,
   filterImages,
+  formatRemainingRetention,
   isUnconvertedWithImage,
   type ReviewFilter,
 } from '../utils/markdocxUtils';
@@ -50,6 +53,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({ routePrefix }) => 
   const [submitting, setSubmitting] = useState(false);
   const [loadingJob, setLoadingJob] = useState(false);
   const [batchUpdating, setBatchUpdating] = useState(false);
+  const [extending, setExtending] = useState(false);
   const [layoutPolishing, setLayoutPolishing] = useState(false);
   const [activeTab, setActiveTab] = useState<'images' | 'markdown'>('images');
   const [filter, setFilter] = useState<ReviewFilter>('all');
@@ -319,20 +323,23 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({ routePrefix }) => 
     [job],
   );
 
-  const assetUrlMap = useMemo(() => {
-    if (!job) {
-      return {};
+  const assetUrlMap = useAuthAssetUrlMap(job);
+
+  const handleExtendRetention = async () => {
+    if (!job || extending) {
+      return;
     }
-    const map: Record<string, string> = {};
-    for (const img of job.images) {
-      if (img.has_image_file && img.asset_filename) {
-        const url = getImageUrl(job.id, img.image_id);
-        map[`assets/${img.asset_filename}`] = url;
-        map[`./assets/${img.asset_filename}`] = url;
-      }
+    setExtending(true);
+    try {
+      const res = await extendJobRetention(job.id);
+      setJob((prev) => (prev ? { ...prev, expires_at: res.expires_at } : prev));
+      showToast(`保留期已顺延 ${res.retention_days} 天`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '顺延保留期失败', 'error');
+    } finally {
+      setExtending(false);
     }
-    return map;
-  }, [job]);
+  };
 
   const handleLocateImage = useCallback(
     (imageId: string) => {
@@ -400,15 +407,35 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({ routePrefix }) => 
     );
   }
 
+  const retentionInfo = job ? formatRemainingRetention(job.expires_at) : null;
+
   return (
     <div className="code-markdocx-container">
       <div className="code-markdocx-job-topbar">
         <div>
           <h2 className="code-markdocx-job-title">{job.filename}</h2>
-          <div className="code-markdocx-muted">
-            已剥离噪声：目录 {job.noise_stats.stripped_toc_blocks} 块 · 修订表{' '}
-            {job.noise_stats.stripped_revision_tables} 张 · 封面{' '}
-            {job.noise_stats.stripped_cover_blocks} 块
+          <div className="code-markdocx-muted code-markdocx-job-meta-row">
+            <span>
+              已剥离噪声：目录 {job.noise_stats.stripped_toc_blocks} 块 · 修订表{' '}
+              {job.noise_stats.stripped_revision_tables} 张 · 封面{' '}
+              {job.noise_stats.stripped_cover_blocks} 块
+            </span>
+            <span>· 创建于 {new Date(job.created_at).toLocaleString()}</span>
+            {retentionInfo && (
+              <span
+                className={`code-markdocx-pill ${
+                  retentionInfo.tone === 'danger'
+                    ? 'is-danger'
+                    : retentionInfo.tone === 'warning'
+                      ? 'is-warning'
+                      : 'is-neutral'
+                }`}
+                title={`过期时间: ${new Date(job.expires_at).toLocaleString()}`}
+              >
+                <Clock size={12} />
+                <span>{retentionInfo.label}</span>
+              </span>
+            )}
           </div>
         </div>
         <div className="code-markdocx-job-actions">
@@ -420,6 +447,16 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({ routePrefix }) => 
               </span>
             </span>
           )}
+          <button
+            type="button"
+            className="code-markdocx-btn is-secondary is-sm"
+            disabled={extending}
+            onClick={() => void handleExtendRetention()}
+            title="将此历史文档的保留截止日期顺延 30 天"
+          >
+            {extending ? <Loader2 size={14} className="code-markdocx-spin" /> : <Clock size={14} />}
+            <span>顺延 30 天</span>
+          </button>
           <button
             type="button"
             className="code-markdocx-btn is-secondary is-sm"
@@ -441,6 +478,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({ routePrefix }) => 
 
       <PreflightBanner
         jobId={job.id}
+        filename={job.filename}
         markdown={job.markdown}
         preflight={job.preflight}
         images={job.images}

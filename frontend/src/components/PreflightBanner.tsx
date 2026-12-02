@@ -7,11 +7,12 @@ import {
   Download,
   FileArchive,
   Image as ImageIcon,
+  Loader2,
   MapPin,
   ShieldAlert,
 } from 'lucide-react';
-import { CopyButton } from '@code/common';
-import { getExportUrl } from '../api/client';
+import { CopyButton, useToast } from '@code/common';
+import { downloadJobExport, type ExportUrlOptions } from '../api/client';
 import type { ImageState, PreflightReport } from '../types/api';
 import {
   collectPreflightIssues,
@@ -21,6 +22,7 @@ import {
 
 export interface PreflightBannerProps {
   jobId: string;
+  filename?: string;
   markdown: string;
   preflight: PreflightReport;
   images: ImageState[];
@@ -31,6 +33,7 @@ export interface PreflightBannerProps {
 
 export const PreflightBanner: React.FC<PreflightBannerProps> = ({
   jobId,
+  filename,
   markdown,
   preflight,
   images,
@@ -38,9 +41,25 @@ export const PreflightBanner: React.FC<PreflightBannerProps> = ({
   syntaxErrorCount,
   onLocateImage,
 }) => {
+  const { showToast } = useToast();
   const [showSecrets, setShowSecrets] = useState(false);
   const [showErrors, setShowErrors] = useState(true);
   const [showWarns, setShowWarns] = useState(false);
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
+
+  const handleDownload = async (key: string, opts: ExportUrlOptions) => {
+    if (downloadingKey) {
+      return;
+    }
+    setDownloadingKey(key);
+    try {
+      await downloadJobExport(jobId, opts, filename || 'converted');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '导出失败', 'error');
+    } finally {
+      setDownloadingKey(null);
+    }
+  };
 
   const level = getPreflightStatusLevel(preflight, syntaxErrorCount);
 
@@ -171,40 +190,57 @@ export const PreflightBanner: React.FC<PreflightBannerProps> = ({
             variant="secondary"
             size="sm"
           />
-          <a
-            href={getExportUrl(jobId)}
-            download
+          <button
+            type="button"
+            disabled={downloadingKey !== null}
+            onClick={() => void handleDownload('md', {})}
             className="code-markdocx-btn is-primary is-sm"
           >
-            <Download size={14} />
+            {downloadingKey === 'md' ? (
+              <Loader2 size={14} className="code-markdocx-spin" />
+            ) : (
+              <Download size={14} />
+            )}
             <span>导出 .md</span>
-          </a>
+          </button>
           {keptOriginalCount > 0 && (
-            <a
-              href={getExportUrl(jobId, { bundle: true })}
-              download
+            <button
+              type="button"
+              disabled={downloadingKey !== null}
+              onClick={() => void handleDownload('bundle', { bundle: true })}
               className="code-markdocx-btn is-secondary is-sm"
               title="将 Markdown 与引用的原图 assets/ 合并打包为 ZIP 下载"
             >
-              <FileArchive size={14} />
+              {downloadingKey === 'bundle' ? (
+                <Loader2 size={14} className="code-markdocx-spin" />
+              ) : (
+                <FileArchive size={14} />
+              )}
               <span>打包下载 (.zip 含原图)</span>
-            </a>
+            </button>
           )}
           {preflight.exceeds_size_limit && (
-            <a
-              href={getExportUrl(jobId, {
-                split: true,
-                bundle: keptOriginalCount > 0,
-              })}
-              download
+            <button
+              type="button"
+              disabled={downloadingKey !== null}
+              onClick={() =>
+                void handleDownload('split', {
+                  split: true,
+                  bundle: keptOriginalCount > 0,
+                })
+              }
               className="code-markdocx-btn is-warning is-sm"
               title="超过 512 KB，按二级标题拆分为多份合规 .md 打包下载"
             >
-              <FileArchive size={14} />
+              {downloadingKey === 'split' ? (
+                <Loader2 size={14} className="code-markdocx-spin" />
+              ) : (
+                <FileArchive size={14} />
+              )}
               <span>
                 {keptOriginalCount > 0 ? '按 H2 拆分打包 (.zip 含原图)' : '按 H2 拆分导出 (.zip)'}
               </span>
-            </a>
+            </button>
           )}
         </div>
       </div>

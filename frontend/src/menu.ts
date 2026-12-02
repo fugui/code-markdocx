@@ -18,8 +18,8 @@ export const markdocxMenuConfig: ModuleMenuConfig = {
         },
         {
           path: '/jobs',
-          label: '本次会话任务',
-          headerTitle: '本次会话任务列表',
+          label: '我的历史文档',
+          headerTitle: '我的历史文档 · 私有保留与追溯',
           icon: 'M4 6h16M4 10h16M4 14h16M4 18h16',
         },
       ],

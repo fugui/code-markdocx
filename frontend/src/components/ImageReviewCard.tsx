@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { MermaidDiagram } from '@code/common/mermaid';
 import { getImageUrl } from '../api/client';
+import { useAuthBlobUrl } from '../hooks/useAuthBlobUrl';
 import type { DiagramCategory, DiagramType, ImageState } from '../types/api';
 
 export interface ImageReviewCardProps {
@@ -95,6 +96,9 @@ export const ImageReviewCard: React.FC<ImageReviewCardProps> = ({
   ]);
 
   const imgSrc = getImageUrl(jobId, image.image_id);
+  const { blobUrl: authImgUrl, loading: imgLoading, error: imgError } = useAuthBlobUrl(
+    !image.unsupported_vector && image.has_image_file ? imgSrc : null,
+  );
   const isSkipped = image.skipped || image.status === 'skipped';
   const isKeepOriginal = !isSkipped && Boolean(image.keep_original && image.asset_filename);
   const canKeepOriginal = Boolean(image.has_image_file && image.asset_filename && !image.unsupported_vector);
@@ -249,21 +253,34 @@ export const ImageReviewCard: React.FC<ImageReviewCardProps> = ({
             </div>
           ) : (
             <div className="code-markdocx-orig-img-wrap">
-              <img
-                src={imgSrc}
-                alt={image.caption || image.orig_filename}
-                className="code-markdocx-orig-img"
-                onClick={() => setLightboxOpen(true)}
-              />
-              <button
-                type="button"
-                className="code-markdocx-zoom-btn"
-                onClick={() => setLightboxOpen(true)}
-                title="放大查看原图"
-              >
-                <Maximize2 size={14} />
-                <span>放大 ({image.width}×{image.height})</span>
-              </button>
+              {imgLoading ? (
+                <div className="code-markdocx-img-placeholder">
+                  <Loader2 size={18} className="code-markdocx-spin" />
+                  <span>加载原图中...</span>
+                </div>
+              ) : imgError || !authImgUrl ? (
+                <div className="code-markdocx-img-placeholder is-error">
+                  <span>{imgError || '原图文件不可用'}</span>
+                </div>
+              ) : (
+                <>
+                  <img
+                    src={authImgUrl}
+                    alt={image.caption || image.orig_filename}
+                    className="code-markdocx-orig-img"
+                    onClick={() => setLightboxOpen(true)}
+                  />
+                  <button
+                    type="button"
+                    className="code-markdocx-zoom-btn"
+                    onClick={() => setLightboxOpen(true)}
+                    title="放大查看原图"
+                  >
+                    <Maximize2 size={14} />
+                    <span>放大 ({image.width}×{image.height})</span>
+                  </button>
+                </>
+              )}
             </div>
           )}
 
@@ -545,7 +562,7 @@ export const ImageReviewCard: React.FC<ImageReviewCardProps> = ({
         </div>
       </div>
 
-      {lightboxOpen && (
+      {lightboxOpen && authImgUrl && (
         <div
           className="code-markdocx-lightbox"
           onClick={() => setLightboxOpen(false)}
@@ -558,7 +575,7 @@ export const ImageReviewCard: React.FC<ImageReviewCardProps> = ({
             <X size={20} />
           </button>
           <img
-            src={imgSrc}
+            src={authImgUrl}
             alt={image.caption || image.orig_filename}
             className="code-markdocx-lightbox-img"
             onClick={(e) => e.stopPropagation()}
