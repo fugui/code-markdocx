@@ -6,12 +6,16 @@ import (
 	"strings"
 	"time"
 
+	commonModels "code-common/backend/models"
+
 	"gopkg.in/yaml.v3"
 )
 
 const (
 	ModuleKey   = "markdocx"
 	ServiceName = "Code-Markdocx"
+	AdminRole   = "markdocx_admin"
+	TablePrefix = "markdocx_"
 )
 
 var AppVersion = "dev"
@@ -77,16 +81,46 @@ type ConvertConfig struct {
 }
 
 type StorageConfig struct {
+	DataDir             string `yaml:"data_dir"`
+	RetentionDays       int    `yaml:"retention_days"`
+	ReapIntervalMinutes int    `yaml:"reap_interval_minutes"`
+	MaxRunningJobs      int    `yaml:"max_running_jobs"`
+	MaxRunningPerUser   int    `yaml:"max_running_per_user"`
+	MaxJobsPerUser      int    `yaml:"max_jobs_per_user"`
+	MaxStorageMBPerUser int64  `yaml:"max_storage_mb_per_user"`
+
+	// Legacy fields preserved for backward-compatible config parsing.
 	TempDir       string `yaml:"temp_dir"`
 	JobTTLMinutes int    `yaml:"job_ttl_minutes"`
 	MaxActiveJobs int    `yaml:"max_active_jobs"`
 }
 
+// EffectiveDataDir returns the configured persistent directory with fallback to legacy temp_dir.
+func (s StorageConfig) EffectiveDataDir() string {
+	if d := strings.TrimSpace(s.DataDir); d != "" {
+		return d
+	}
+	if d := strings.TrimSpace(s.TempDir); d != "" {
+		return d
+	}
+	return "./data"
+}
+
+// EffectiveRetentionDays returns the retention period in days (default 30).
+func (s StorageConfig) EffectiveRetentionDays() int {
+	if s.RetentionDays > 0 {
+		return s.RetentionDays
+	}
+	return 30
+}
+
 type Config struct {
-	Server  ServerConfig  `yaml:"server"`
-	VLM     VLMConfig     `yaml:"vlm"`
-	Convert ConvertConfig `yaml:"convert"`
-	Storage StorageConfig `yaml:"storage"`
+	Server   ServerConfig                `yaml:"server"`
+	Database commonModels.DatabaseConfig `yaml:"database"`
+	Auth     commonModels.AuthConfig     `yaml:"auth"`
+	VLM      VLMConfig                   `yaml:"vlm"`
+	Convert  ConvertConfig               `yaml:"convert"`
+	Storage  StorageConfig               `yaml:"storage"`
 }
 
 func DefaultConfig() *Config {
@@ -100,6 +134,15 @@ func DefaultConfig() *Config {
 			IdleTimeout:       180 * time.Second,
 			MaxHeaderBytes:    1048576,
 			MaxUploadMB:       50,
+		},
+		Database: commonModels.DatabaseConfig{
+			Host:         "127.0.0.1",
+			Port:         5432,
+			User:         "postgres",
+			DBName:       "code_shield",
+			SSLMode:      "disable",
+			MaxOpenConns: 50,
+			MaxIdleConns: 10,
 		},
 		VLM: VLMConfig{
 			TimeoutSeconds: 90,
@@ -118,9 +161,13 @@ func DefaultConfig() *Config {
 			RefDocMaxBytes:      524288,
 		},
 		Storage: StorageConfig{
-			TempDir:       "./tmp_jobs",
-			JobTTLMinutes: 120,
-			MaxActiveJobs: 20,
+			DataDir:             "./data",
+			RetentionDays:       30,
+			ReapIntervalMinutes: 60,
+			MaxRunningJobs:      10,
+			MaxRunningPerUser:   3,
+			MaxJobsPerUser:      100,
+			MaxStorageMBPerUser: 500,
 		},
 	}
 }
@@ -137,6 +184,8 @@ func LoadConfig(path string) (*Config, error) {
 		}
 		return nil, fmt.Errorf("read config %s: %w", path, err)
 	}
+	// Reset default DataDir before unmarshal so legacy temp_dir fallback works when data_dir is omitted.
+	cfg.Storage.DataDir = ""
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("parse config %s: %w", path, err)
 	}
@@ -171,6 +220,28 @@ func applyDefaults(cfg *Config) {
 		cfg.Server.MaxUploadMB = def.Server.MaxUploadMB
 	}
 
+	if strings.TrimSpace(cfg.Database.Host) == "" {
+		cfg.Database.Host = def.Database.Host
+	}
+	if cfg.Database.Port <= 0 {
+		cfg.Database.Port = def.Database.Port
+	}
+	if strings.TrimSpace(cfg.Database.User) == "" {
+		cfg.Database.User = def.Database.User
+	}
+	if strings.TrimSpace(cfg.Database.DBName) == "" {
+		cfg.Database.DBName = def.Database.DBName
+	}
+	if strings.TrimSpace(cfg.Database.SSLMode) == "" {
+		cfg.Database.SSLMode = def.Database.SSLMode
+	}
+	if cfg.Database.MaxOpenConns <= 0 {
+		cfg.Database.MaxOpenConns = def.Database.MaxOpenConns
+	}
+	if cfg.Database.MaxIdleConns <= 0 {
+		cfg.Database.MaxIdleConns = def.Database.MaxIdleConns
+	}
+
 	if cfg.VLM.TimeoutSeconds <= 0 {
 		cfg.VLM.TimeoutSeconds = def.VLM.TimeoutSeconds
 	}
@@ -197,13 +268,29 @@ func applyDefaults(cfg *Config) {
 		cfg.Convert.RefDocMaxBytes = def.Convert.RefDocMaxBytes
 	}
 
-	if strings.TrimSpace(cfg.Storage.TempDir) == "" {
-		cfg.Storage.TempDir = def.Storage.TempDir
+	if strings.TrimSpace(cfg.Storage.DataDir) == "" {
+		if strings.TrimSpace(cfg.Storage.TempDir) != "" {
+			cfg.Storage.DataDir = strings.TrimSpace(cfg.Storage.TempDir)
+		} else {
+			cfg.Storage.DataDir = def.Storage.DataDir
+		}
 	}
-	if cfg.Storage.JobTTLMinutes <= 0 {
-		cfg.Storage.JobTTLMinutes = def.Storage.JobTTLMinutes
+	if cfg.Storage.RetentionDays <= 0 {
+		cfg.Storage.RetentionDays = def.Storage.RetentionDays
 	}
-	if cfg.Storage.MaxActiveJobs <= 0 {
-		cfg.Storage.MaxActiveJobs = def.Storage.MaxActiveJobs
+	if cfg.Storage.ReapIntervalMinutes <= 0 {
+		cfg.Storage.ReapIntervalMinutes = def.Storage.ReapIntervalMinutes
+	}
+	if cfg.Storage.MaxRunningJobs <= 0 {
+		cfg.Storage.MaxRunningJobs = def.Storage.MaxRunningJobs
+	}
+	if cfg.Storage.MaxRunningPerUser <= 0 {
+		cfg.Storage.MaxRunningPerUser = def.Storage.MaxRunningPerUser
+	}
+	if cfg.Storage.MaxJobsPerUser <= 0 {
+		cfg.Storage.MaxJobsPerUser = def.Storage.MaxJobsPerUser
+	}
+	if cfg.Storage.MaxStorageMBPerUser <= 0 {
+		cfg.Storage.MaxStorageMBPerUser = def.Storage.MaxStorageMBPerUser
 	}
 }

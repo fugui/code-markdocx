@@ -3,12 +3,15 @@ code-markdocx-server
 *.exe
 *.out
 
-# Local secrets & runtime temp storage
+# Local secrets & runtime storage
 config.yaml
 tmp_jobs/
+data/
+slow_sql.log
 
 # Frontend build & dependencies
 frontend/node_modules/
+frontend/package-lock.json
 frontend/dist/
 frontend/.vite/
 frontend/public/version.json

@@ -14,6 +14,23 @@ server:
   max_header_bytes: 1048576             # 最大请求头字节数 (1 MB)
   max_upload_mb: 50                     # 单次上传 .docx 文件大小上限 (MB)
 
+# ── 数据库配置 (与 code-bench 共享 PostgreSQL，仅迁移 markdocx_* 自有表) ──
+database:
+  host: "127.0.0.1"
+  port: 5432
+  user: "postgres"
+  password: "YOUR_POSTGRES_PASSWORD"
+  dbname: "code_shield"
+  sslmode: "disable"
+  max_open_conns: 50
+  max_idle_conns: 10
+
+# ── 统一认证配置 (接入 code-bench 时务必保持 jwt_secret 一致) ──
+auth:
+  jwt_secret: "YOUR_JWT_SECRET_KEY_HERE" # 必须与 code-bench 的 auth.jwt_secret 完全一致；留空将自动生成临时密钥
+  standalone_mode: false                 # 独立访问时是否允许本地账密登录（需共享库 users 表存在）
+  password_login_enabled: false          # 是否启用账密登录接口 POST /api/login
+
 # ── 多模态大模型 VLM 静态配置（OpenAI-Compatible 接口，修改需重启） ──
 vlm:
   base_url: "https://api.openai.com/v1" # 兼容 OpenAI /chat/completions 的网关基址（如 http://127.0.0.1:8088/v1）
@@ -38,8 +55,12 @@ convert:
   soffice_path: ""                      # 可选 LibreOffice soffice 路径（用于转 .emf/.wmf 矢量图；留空自动探测）
   ref_doc_max_bytes: 524288             # 对齐 code-archdoc 的单篇参考文档上限（默认 512 KB）
 
-# ── 无状态临时任务存储与 TTL 清理 ──
+# ── 持久化存储、30 天保留期与按用户配额 ──
 storage:
-  temp_dir: "./tmp_jobs"                # 临时解压图片与中间目录
-  job_ttl_minutes: 120                  # 转换任务内存与临时目录保留时长（分钟）
-  max_active_jobs: 20                   # 内存中保留的最大任务数
+  data_dir: "./data"                    # 持久化数据根目录（建议挂载外部持久卷）
+  retention_days: 30                    # 历史文档默认保留天数（默认 30 天）
+  reap_interval_minutes: 60             # 过期文档后台清理扫描周期（分钟）
+  max_running_jobs: 10                  # 全局并发转译任务数上限
+  max_running_per_user: 3               # 单用户并发转译任务数上限
+  max_jobs_per_user: 100                # 单用户历史保留文档数量上限
+  max_storage_mb_per_user: 500          # 单用户历史保留磁盘与文本配额上限 (MB)

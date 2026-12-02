@@ -18,12 +18,28 @@ import (
 	"testing"
 	"time"
 
+	"code-common/backend/testdb"
 	"code-markdocx/config"
+	"code-markdocx/models"
 	"code-markdocx/pkg/vlm"
 	"code-markdocx/server"
 
 	"github.com/gin-gonic/gin"
 )
+
+func newTestStore(t *testing.T, dataDir string) *server.JobStore {
+	t.Helper()
+	db := testdb.SetupIsolatedDB(t, "markdocx", models.AllOwnModels()...)
+	store, err := server.NewJobStore(db, server.StoreOptions{
+		DataDir:        dataDir,
+		RetentionDays:  30,
+		RefDocMaxBytes: 524288,
+	})
+	if err != nil {
+		t.Fatalf("NewJobStore: %v", err)
+	}
+	return store
+}
 
 func buildIntegrationDocx(t *testing.T) []byte {
 	t.Helper()
@@ -68,15 +84,12 @@ func TestEndToEndJobFlow(t *testing.T) {
 	defer vlmSrv.Close()
 
 	cfg := config.DefaultConfig()
-	cfg.Storage.TempDir = t.TempDir()
+	cfg.Storage.DataDir = t.TempDir()
 	cfg.VLM.BaseURL = vlmSrv.URL
 	cfg.VLM.APIKey = "sk-mock"
 	cfg.VLM.Model = "mock-vl"
 
-	store, err := server.NewJobStore(cfg.Storage.TempDir, 60, 10, 524288)
-	if err != nil {
-		t.Fatalf("NewJobStore: %v", err)
-	}
+	store := newTestStore(t, cfg.Storage.DataDir)
 	defer store.Close()
 
 	vlmClient := vlm.NewClient(vlm.ClientConfig{
@@ -186,13 +199,10 @@ func TestKeepOriginalAndBundleExport(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	cfg := config.DefaultConfig()
-	cfg.Storage.TempDir = t.TempDir()
+	cfg.Storage.DataDir = t.TempDir()
 	// Leave VLM unconfigured so img-001 initially fails
 
-	store, err := server.NewJobStore(cfg.Storage.TempDir, 60, 10, 524288)
-	if err != nil {
-		t.Fatalf("NewJobStore: %v", err)
-	}
+	store := newTestStore(t, cfg.Storage.DataDir)
 	defer store.Close()
 
 	r := gin.New()
@@ -365,15 +375,12 @@ func TestCreateJobLogsOperatorFileImagesAndLoad(t *testing.T) {
 	defer vlmSrv.Close()
 
 	cfg := config.DefaultConfig()
-	cfg.Storage.TempDir = t.TempDir()
+	cfg.Storage.DataDir = t.TempDir()
 	cfg.VLM.BaseURL = vlmSrv.URL
 	cfg.VLM.APIKey = "sk-mock"
 	cfg.VLM.Model = "mock-vl"
 
-	store, err := server.NewJobStore(cfg.Storage.TempDir, 60, 10, 524288)
-	if err != nil {
-		t.Fatalf("NewJobStore: %v", err)
-	}
+	store := newTestStore(t, cfg.Storage.DataDir)
 	defer store.Close()
 
 	vlmClient := vlm.NewClient(vlm.ClientConfig{
@@ -498,15 +505,12 @@ func TestCodePolishNoImageDocxAndCodeScreenshotPatch(t *testing.T) {
 	defer vlmSrv.Close()
 
 	cfg := config.DefaultConfig()
-	cfg.Storage.TempDir = t.TempDir()
+	cfg.Storage.DataDir = t.TempDir()
 	cfg.VLM.BaseURL = vlmSrv.URL
 	cfg.VLM.APIKey = "sk-mock"
 	cfg.VLM.Model = "mock-vl"
 
-	store, err := server.NewJobStore(cfg.Storage.TempDir, 60, 10, 524288)
-	if err != nil {
-		t.Fatalf("NewJobStore: %v", err)
-	}
+	store := newTestStore(t, cfg.Storage.DataDir)
 	defer store.Close()
 
 	vlmClient := vlm.NewClient(vlm.ClientConfig{
@@ -622,15 +626,12 @@ func TestLayoutPolishAndRevertFlow(t *testing.T) {
 	defer vlmSrv.Close()
 
 	cfg := config.DefaultConfig()
-	cfg.Storage.TempDir = t.TempDir()
+	cfg.Storage.DataDir = t.TempDir()
 	cfg.VLM.BaseURL = vlmSrv.URL
 	cfg.VLM.APIKey = "sk-mock"
 	cfg.VLM.Model = "mock-vl"
 
-	store, err := server.NewJobStore(cfg.Storage.TempDir, 60, 10, 524288)
-	if err != nil {
-		t.Fatalf("NewJobStore: %v", err)
-	}
+	store := newTestStore(t, cfg.Storage.DataDir)
 	defer store.Close()
 
 	vlmClient := vlm.NewClient(vlm.ClientConfig{

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	commonAuth "code-common/backend/auth"
 	commonVersion "code-common/backend/version"
 	"code-markdocx/config"
 	"code-markdocx/pkg/docxparser"
@@ -76,10 +77,29 @@ func (h *Handlers) Health(c *gin.Context) {
 	})
 }
 
+func resolveOwnerContext(c *gin.Context) (uint, string, string) {
+	uc := commonAuth.GetUserContext(c)
+	if uc != nil && uc.UserID > 0 {
+		name := uc.Name
+		if name == "" {
+			name = uc.Username
+		}
+		return uc.UserID, name, uc.Email
+	}
+	return 1, "", ""
+}
+
 func (h *Handlers) ListJobs(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{
-		"jobs": h.store.ListSummaries(),
+	ownerID, _, _ := resolveOwnerContext(c)
+	res, err := h.store.ListJobs(ownerID, ListJobsQuery{
+		Page:     1,
+		PageSize: 100,
 	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询任务列表失败: " + err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, res)
 }
 
 func (h *Handlers) CreateJob(c *gin.Context) {
@@ -247,12 +267,20 @@ func (h *Handlers) CreateJob(c *gin.Context) {
 	totalProgress := len(vlmInputs) + len(codeTasks) + len(layoutChunks)
 
 	operator := extractRequestOperator(c)
+	ownerID, ownerName, ownerEmail := resolveOwnerContext(c)
+	if ownerName == "" {
+		ownerName = operator
+	}
 	clientIP := c.ClientIP()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	job := &Job{
 		ID:            jobID,
+		OwnerUserID:   ownerID,
+		OwnerName:     ownerName,
+		OwnerEmail:    ownerEmail,
 		Filename:      filename,
+		FileSize:      int64(len(docxBytes)),
 		Operator:      operator,
 		GlossaryHints: glossary,
 		Options:       opts,
@@ -273,7 +301,10 @@ func (h *Handlers) CreateJob(c *gin.Context) {
 	if err := h.store.AddJob(job); err != nil {
 		cancel()
 		_ = os.RemoveAll(workDir)
-		if errors.Is(err, ErrTooManyJobs) {
+		if errors.Is(err, ErrTooManyJobs) ||
+			errors.Is(err, ErrTooManyUserRunningJobs) ||
+			errors.Is(err, ErrUserQuotaExceeded) ||
+			errors.Is(err, ErrStorageQuotaExceeded) {
 			c.JSON(http.StatusTooManyRequests, gin.H{"error": err.Error()})
 			return
 		}
@@ -306,7 +337,7 @@ func (h *Handlers) CreateJob(c *gin.Context) {
 		go h.runBatchVLM(ctx, jobID, vlmInputs, codeTasks, layoutChunks)
 	}
 
-	detail, err := h.store.GetDetail(jobID)
+	detail, err := h.store.GetDetail(ownerID, jobID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -324,7 +355,7 @@ func (h *Handlers) runBatchVLM(
 	start := time.Now()
 	if len(inputs) > 0 {
 		vlm.ProcessBatch(ctx, h.vlmClient, inputs, h.cfg.VLM.MaxConcurrency, func(prog vlm.BatchProgress) {
-			_ = h.store.MutateJob(jobID, func(job *Job) {
+			_ = h.store.MutateJobSystem(jobID, false, func(job *Job) {
 				job.ProgressDone = prog.Done
 				st := job.Images[prog.ImageID]
 				if st == nil {
@@ -354,12 +385,12 @@ func (h *Handlers) runBatchVLM(
 			codeInputs = append(codeInputs, t.Input)
 		}
 		codeResults := vlm.ProcessCodePolishBatch(ctx, h.vlmClient, codeInputs, h.cfg.VLM.MaxConcurrency, func(prog vlm.CodePolishProgress) {
-			_ = h.store.MutateJob(jobID, func(job *Job) {
+			_ = h.store.MutateJobSystem(jobID, false, func(job *Job) {
 				job.ProgressDone = baseDone + prog.Done
 			})
 		})
 		if len(codeResults) > 0 {
-			_ = h.store.MutateJob(jobID, func(job *Job) {
+			_ = h.store.MutateJobSystem(jobID, true, func(job *Job) {
 				mdpolish.ApplyCodePolishResults(job.Doc, codeTasks, codeResults)
 			})
 		}
@@ -368,13 +399,13 @@ func (h *Handlers) runBatchVLM(
 	if len(layoutChunks) > 0 && ctx.Err() == nil {
 		baseDone := len(inputs) + len(codeTasks)
 		layoutResults, layoutErr := vlm.ProcessLayoutPolishBatch(ctx, h.vlmClient, layoutChunks, h.cfg.VLM.MaxConcurrency, func(prog vlm.LayoutPolishProgress) {
-			_ = h.store.MutateJob(jobID, func(job *Job) {
+			_ = h.store.MutateJobSystem(jobID, false, func(job *Job) {
 				job.ProgressDone = baseDone + prog.Done
 			})
 		})
 		if layoutErr == nil && len(layoutResults) > 0 {
 			allOps, orderedIDs := collectLayoutOps(layoutChunks, layoutResults)
-			_ = h.store.MutateJob(jobID, func(job *Job) {
+			_ = h.store.MutateJobSystem(jobID, true, func(job *Job) {
 				if job.Doc == nil {
 					return
 				}
@@ -398,7 +429,7 @@ func (h *Handlers) runBatchVLM(
 		status   JobStatus
 		stats    mdpolish.ImageStats
 	)
-	_ = h.store.MutateJob(jobID, func(job *Job) {
+	_ = h.store.MutateJobSystem(jobID, false, func(job *Job) {
 		if ctx.Err() != nil {
 			job.Status = JobFailed
 			job.Error = "任务已取消"
@@ -449,7 +480,8 @@ func applyVLMResult(st *mdpolish.ImageState, res *vlm.VLMResult) {
 }
 
 func (h *Handlers) GetJob(c *gin.Context) {
-	detail, err := h.store.GetDetail(c.Param("id"))
+	ownerID, _, _ := resolveOwnerContext(c)
+	detail, err := h.store.GetDetail(ownerID, c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "任务不存在或已过期"})
 		return
@@ -458,7 +490,8 @@ func (h *Handlers) GetJob(c *gin.Context) {
 }
 
 func (h *Handlers) DeleteJob(c *gin.Context) {
-	if err := h.store.DeleteJob(c.Param("id")); err != nil {
+	ownerID, _, _ := resolveOwnerContext(c)
+	if err := h.store.DeleteJob(ownerID, c.Param("id")); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "任务不存在或已清理"})
 		return
 	}
@@ -466,7 +499,8 @@ func (h *Handlers) DeleteJob(c *gin.Context) {
 }
 
 func (h *Handlers) GetImage(c *gin.Context) {
-	meta, err := h.store.GetImageFile(c.Param("id"), c.Param("img_id"))
+	ownerID, _, _ := resolveOwnerContext(c)
+	meta, err := h.store.GetImageFile(ownerID, c.Param("id"), c.Param("img_id"))
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "图片不存在或为无法预览的矢量图"})
 		return
@@ -497,10 +531,11 @@ func (h *Handlers) PatchImage(c *gin.Context) {
 		return
 	}
 
+	ownerID, _, _ := resolveOwnerContext(c)
 	jobID := c.Param("id")
 	imgID := c.Param("img_id")
 	if req.KeepOriginal != nil && *req.KeepOriginal {
-		meta, prevState, _, snapErr := h.store.SnapshotImageForRetry(jobID, imgID)
+		meta, prevState, _, snapErr := h.store.SnapshotImageForRetry(ownerID, jobID, imgID)
 		if snapErr != nil {
 			c.JSON(http.StatusNotFound, gin.H{"error": "任务或图片不存在"})
 			return
@@ -511,7 +546,7 @@ func (h *Handlers) PatchImage(c *gin.Context) {
 		}
 	}
 
-	st, md, preflight, err := h.store.UpdateImage(jobID, imgID, func(st *mdpolish.ImageState) {
+	st, md, preflight, err := h.store.UpdateImage(ownerID, jobID, imgID, func(st *mdpolish.ImageState) {
 		if req.Category != nil {
 			st.Category = *req.Category
 		}
@@ -595,7 +630,8 @@ func (h *Handlers) KeepOriginalsBatch(c *gin.Context) {
 		}
 	}
 
-	imgs, md, preflight, updated, err := h.store.UpdateImagesBatch(c.Param("id"), func(job *Job) int {
+	ownerID, _, _ := resolveOwnerContext(c)
+	imgs, md, preflight, updated, err := h.store.UpdateImagesBatch(ownerID, c.Param("id"), func(job *Job) int {
 		count := 0
 		for _, id := range job.ImageOrder {
 			st := job.Images[id]
@@ -661,9 +697,10 @@ func (h *Handlers) RetryImage(c *gin.Context) {
 		}
 	}
 
+	ownerID, _, _ := resolveOwnerContext(c)
 	jobID := c.Param("id")
 	imgID := c.Param("img_id")
-	meta, prevState, glossary, err := h.store.SnapshotImageForRetry(jobID, imgID)
+	meta, prevState, glossary, err := h.store.SnapshotImageForRetry(ownerID, jobID, imgID)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "任务或图片不存在"})
 		return
@@ -716,7 +753,7 @@ func (h *Handlers) RetryImage(c *gin.Context) {
 		return
 	}
 
-	st, md, preflight, err := h.store.UpdateImage(jobID, imgID, func(st *mdpolish.ImageState) {
+	st, md, preflight, err := h.store.UpdateImage(ownerID, jobID, imgID, func(st *mdpolish.ImageState) {
 		applyVLMResult(st, res)
 		st.KeepOriginal = false
 		// User explicitly requested retry, so don't auto-skip even if VLM suggested skip.
@@ -759,8 +796,9 @@ func (h *Handlers) PolishJobLayout(c *gin.Context) {
 		return
 	}
 
+	ownerID, _, _ := resolveOwnerContext(c)
 	jobID := c.Param("id")
-	docSnap, glossary, err := h.store.BeginLayoutPolish(jobID)
+	docSnap, glossary, err := h.store.BeginLayoutPolish(ownerID, jobID)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrJobNotFound):
@@ -778,6 +816,7 @@ func (h *Handlers) PolishJobLayout(c *gin.Context) {
 	chunks := mdpolish.ExtractLayoutPolishChunks(docSnap, glossary, 8)
 	if len(chunks) == 0 {
 		md, preflight, applied, totalApplied, polished, summary, finishErr := h.store.FinishLayoutPolish(
+			ownerID,
 			jobID,
 			nil,
 			"当前文档不包含可优化的正文段落结构",
@@ -818,6 +857,7 @@ func (h *Handlers) PolishJobLayout(c *gin.Context) {
 	allOps, orderedIDs := collectLayoutOps(chunks, results)
 	rawSummary := mdpolish.CombineLayoutSummaries(results, orderedIDs, len(allOps))
 	md, preflight, applied, totalApplied, polished, finalSummary, finishErr := h.store.FinishLayoutPolish(
+		ownerID,
 		jobID,
 		allOps,
 		rawSummary,
@@ -843,8 +883,9 @@ func (h *Handlers) PolishJobLayout(c *gin.Context) {
 }
 
 func (h *Handlers) RevertJobLayoutPolish(c *gin.Context) {
+	ownerID, _, _ := resolveOwnerContext(c)
 	jobID := c.Param("id")
-	md, preflight, err := h.store.RevertLayoutPolish(jobID)
+	md, preflight, err := h.store.RevertLayoutPolish(ownerID, jobID)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrJobNotFound):
@@ -870,11 +911,12 @@ func (h *Handlers) RevertJobLayoutPolish(c *gin.Context) {
 }
 
 func (h *Handlers) ExportJob(c *gin.Context) {
+	ownerID, _, _ := resolveOwnerContext(c)
 	split := c.Query("split") == "true"
 	bundle := c.Query("bundle") == "true"
 
 	if bundle {
-		filename, md, assets, err := h.store.SnapshotBundleExport(c.Param("id"))
+		filename, md, assets, err := h.store.SnapshotBundleExport(ownerID, c.Param("id"))
 		if err != nil {
 			c.JSON(http.StatusNotFound, gin.H{"error": "任务不存在或已过期"})
 			return
@@ -927,7 +969,7 @@ func (h *Handlers) ExportJob(c *gin.Context) {
 		return
 	}
 
-	filename, md, err := h.store.SnapshotExport(c.Param("id"))
+	filename, md, err := h.store.SnapshotExport(ownerID, c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "任务不存在或已过期"})
 		return

@@ -15,6 +15,7 @@ import (
 	commonVersion "code-common/backend/version"
 	"code-markdocx/cli"
 	"code-markdocx/config"
+	"code-markdocx/models"
 	"code-markdocx/pkg/vlm"
 	"code-markdocx/server"
 
@@ -57,7 +58,7 @@ func main() {
 		os.Exit(0)
 	}
 
-	commonVersion.LogStartup(config.ServiceName, "启动无状态文档转换子服务")
+	commonVersion.LogStartup(config.ServiceName, "启动文档转换与审阅服务")
 
 	cfg, err := config.LoadConfig(*configPath)
 	if err != nil {
@@ -70,14 +71,23 @@ func main() {
 		log.Printf("[%s] 提示: config.yaml 尚未配置有效 VLM 参数（仅文本与占位提取可用，修改配置后需重启生效）", config.ServiceName)
 	}
 
-	store, err := server.NewJobStore(
-		cfg.Storage.TempDir,
-		cfg.Storage.JobTTLMinutes,
-		cfg.Storage.MaxActiveJobs,
-		cfg.Convert.RefDocMaxBytes,
-	)
+	db, err := models.InitDB(cfg.Database)
 	if err != nil {
-		log.Fatalf("[%s] 初始化临时任务存储失败: %v", config.ServiceName, err)
+		log.Fatalf("[%s] 初始化数据库失败: %v", config.ServiceName, err)
+	}
+
+	store, err := server.NewJobStore(db, server.StoreOptions{
+		DataDir:             cfg.Storage.EffectiveDataDir(),
+		RetentionDays:       cfg.Storage.EffectiveRetentionDays(),
+		ReapIntervalMinutes: cfg.Storage.ReapIntervalMinutes,
+		MaxRunningJobs:      cfg.Storage.MaxRunningJobs,
+		MaxRunningPerUser:   cfg.Storage.MaxRunningPerUser,
+		MaxJobsPerUser:      cfg.Storage.MaxJobsPerUser,
+		MaxStorageMBPerUser: cfg.Storage.MaxStorageMBPerUser,
+		RefDocMaxBytes:      cfg.Convert.RefDocMaxBytes,
+	})
+	if err != nil {
+		log.Fatalf("[%s] 初始化持久化任务存储失败: %v", config.ServiceName, err)
 	}
 
 	vlmClient := vlm.NewClient(vlm.ClientConfig{
@@ -122,7 +132,7 @@ func main() {
 			}),
 		},
 		OnShutdown: func(ctx context.Context) {
-			log.Printf("[%s] 收到停机信号，正在清理临时任务目录...", config.ServiceName)
+			log.Printf("[%s] 收到停机信号，正在停止运行中任务并保存持久化状态...", config.ServiceName)
 			store.Close()
 		},
 		RegisterRoutes: func(r *gin.Engine) {

@@ -20,6 +20,18 @@ func TestLoadConfigMissingReturnsDefaults(t *testing.T) {
 	if cfg.VLM.IsConfigured() {
 		t.Fatalf("empty VLM should not be configured")
 	}
+	if cfg.Storage.RetentionDays != 30 {
+		t.Fatalf("expected default retention_days 30, got %d", cfg.Storage.RetentionDays)
+	}
+	if cfg.Storage.EffectiveDataDir() != "./data" {
+		t.Fatalf("expected default data_dir ./data, got %s", cfg.Storage.EffectiveDataDir())
+	}
+	if cfg.Storage.MaxJobsPerUser != 100 || cfg.Storage.MaxStorageMBPerUser != 500 {
+		t.Fatalf("unexpected per-user quota defaults: %+v", cfg.Storage)
+	}
+	if cfg.Storage.MaxRunningJobs != 10 || cfg.Storage.MaxRunningPerUser != 3 {
+		t.Fatalf("unexpected running concurrency defaults: %+v", cfg.Storage)
+	}
 }
 
 func TestLoadConfigParsesValuesAndNormalizesPort(t *testing.T) {
@@ -36,6 +48,20 @@ vlm:
   max_concurrency: 5
 convert:
   strip_cover: true
+database:
+  host: "10.0.0.2"
+  port: 5433
+  user: "markdocx_user"
+  password: "secret"
+  dbname: "code_shield"
+auth:
+  jwt_secret: "shared-secret"
+  standalone_mode: true
+storage:
+  data_dir: "/var/lib/markdocx"
+  retention_days: 45
+  max_jobs_per_user: 200
+  max_storage_mb_per_user: 1024
 `
 	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 		t.Fatalf("write config: %v", err)
@@ -61,6 +87,40 @@ convert:
 	}
 	if !cfg.Convert.StripTOC {
 		t.Fatalf("expected strip_toc default true")
+	}
+	if cfg.Database.Host != "10.0.0.2" || cfg.Database.Port != 5433 || cfg.Database.DBName != "code_shield" {
+		t.Fatalf("unexpected database config: %+v", cfg.Database)
+	}
+	if cfg.Auth.JWTSecret != "shared-secret" || !cfg.Auth.StandaloneMode {
+		t.Fatalf("unexpected auth config: %+v", cfg.Auth)
+	}
+	if cfg.Storage.EffectiveDataDir() != "/var/lib/markdocx" || cfg.Storage.RetentionDays != 45 {
+		t.Fatalf("unexpected storage config: %+v", cfg.Storage)
+	}
+	if cfg.Storage.MaxJobsPerUser != 200 || cfg.Storage.MaxStorageMBPerUser != 1024 {
+		t.Fatalf("unexpected storage quota config: %+v", cfg.Storage)
+	}
+}
+
+func TestLegacyTempDirFallsBackToDataDir(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	content := `
+storage:
+  temp_dir: "/legacy/tmp_jobs"
+`
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if cfg.Storage.EffectiveDataDir() != "/legacy/tmp_jobs" {
+		t.Fatalf("expected fallback to legacy temp_dir, got %s", cfg.Storage.EffectiveDataDir())
+	}
+	if cfg.Storage.RetentionDays != 30 {
+		t.Fatalf("expected retention_days default 30, got %d", cfg.Storage.RetentionDays)
 	}
 }
 
