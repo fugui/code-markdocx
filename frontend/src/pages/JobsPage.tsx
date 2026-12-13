@@ -131,7 +131,7 @@ export const JobsPage: React.FC<JobsPageProps> = ({ routePrefix }) => {
   const handleDelete = async (job: JobSummary) => {
     const ok = await confirm({
       title: '确认删除历史文档',
-      content: `删除后将立即清理「${job.filename}」的 Markdown 产物与关联图片文件，且不可恢复。确认继续吗？`,
+      content: `删除后将清除「${job.filename}」的个人工作副本及编辑，且不可恢复。系统原件、标准结果和上传记录按独立策略保留。确认继续吗？`,
       confirmText: '确认删除',
       cancelText: '取消',
       type: 'danger',
@@ -344,7 +344,7 @@ export const JobsPage: React.FC<JobsPageProps> = ({ routePrefix }) => {
                               className="code-markdocx-btn is-ghost is-sm"
                               disabled={isBusy}
                               onClick={() => void handleDelete(j)}
-                              title="永久删除"
+                              title="删除个人副本"
                             >
                               <Trash2 size={13} />
                             </button>

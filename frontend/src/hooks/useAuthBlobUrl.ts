@@ -58,7 +58,7 @@ export function useAuthBlobUrl(url: string | null): AuthBlobUrlState {
   return state;
 }
 
-export function useAuthAssetUrlMap(job: JobDetail | null): Record<string, string> {
+export function useAuthAssetUrlMap(job: Pick<JobDetail, 'id' | 'images'> | null, imageUrl = getImageUrl): Record<string, string> {
   const [urlMap, setUrlMap] = useState<Record<string, string>>({});
 
   const targetAssets = useMemo(() => {
@@ -70,9 +70,9 @@ export function useAuthAssetUrlMap(job: JobDetail | null): Record<string, string
       .map((img) => ({
         imageId: img.image_id,
         assetFilename: img.asset_filename!,
-        apiUrl: getImageUrl(job.id, img.image_id),
+        apiUrl: imageUrl(job.id, img.image_id),
       }));
-  }, [job]);
+  }, [job, imageUrl]);
 
   const assetKey = useMemo(
     () => targetAssets.map((a) => `${a.imageId}:${a.assetFilename}`).join('|'),
@@ -126,7 +126,7 @@ export function useAuthAssetUrlMap(job: JobDetail | null): Record<string, string
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [job?.id, assetKey]);
+  }, [job?.id, assetKey, imageUrl]);
 
   return urlMap;
 }

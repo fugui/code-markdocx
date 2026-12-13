@@ -6,6 +6,8 @@ import (
 
 // MarkdocxJob 持久化转换任务元数据与最终 Markdown 产物（按 owner_user_id 严格隔离）。
 type MarkdocxJob struct {
+	DocumentID             string    `gorm:"type:varchar(64);not null;default:'';index"`
+	ConversionID           string    `gorm:"type:varchar(64);not null;default:'';index"`
 	ID                     string    `gorm:"type:varchar(64);primaryKey"`
 	OwnerUserID            uint      `gorm:"not null;index:idx_markdocx_jobs_owner_created"`
 	OwnerName              string    `gorm:"type:varchar(128);not null;default:''"`

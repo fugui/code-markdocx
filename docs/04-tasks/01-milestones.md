@@ -67,3 +67,10 @@
   - 纯函数单测：剩余保留期格式化、`Content-Disposition` 文件名解析、配额百分比计算
   - 全量门禁：`make lint-arch` + `make lint`（含 OverlayGuard + `tsc` + `eslint`）+ `TEST_DB_DSN=... make test`（零 SKIP）+ `make build`
   - CLI 冒烟：`./code-markdocx-server version`、`./code-markdocx-server convert --help`
+
+## 全局文档与标准转换
+
+1. 补充集成测试，验证重命名、多人并发合并、个人修改和删除、模型失败再试、参数版本分离、强制重转、跨重启和独立过期。
+2. 迁移自有表，接入原件与转换版本存储，兼容存量任务，保留个人配额与鉴权。
+3. 验证管理员和普通用户权限矩阵、版本预览及统计，接入双模式管理页面，更新上传和删除提示。
+4. 运行隔离数据库测试、前端测试、架构检查、静态检查与生产构建。

@@ -94,10 +94,20 @@ func setupAuthTestRouter(t *testing.T) (*gin.Engine, *config.Config, *server.Job
 
 func uploadDocxAsUser(t *testing.T, r *gin.Engine, token, filename string) server.JobDetail {
 	t.Helper()
+	return uploadWithOptions(t, r, token, filename, nil)
+}
+
+func uploadWithOptions(t *testing.T, r *gin.Engine, token, filename string, opts map[string]string) server.JobDetail {
+	t.Helper()
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	fw, _ := mw.CreateFormFile("file", filename)
 	_, _ = fw.Write(buildIntegrationDocx(t))
+	for k, v := range opts {
+		if err := mw.WriteField(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
 	_ = mw.Close()
 
 	req := httptest.NewRequest(http.MethodPost, "/api/jobs", &body)

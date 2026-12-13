@@ -22,6 +22,7 @@
   "max_upload_mb": 50,
   "ref_doc_max_bytes": 524288,
   "retention_days": 30,
+  "asset_retention_days": 365,
   "auth_required": true,
   "standalone_mode": false,
   "max_jobs_per_user": 100,
@@ -112,7 +113,7 @@
 
 ### 2.3 `POST /api/jobs`
 上传 `.docx` 并创建转换任务，自动绑定当前 `UserID` 为属主，`expires_at = now + 30 天`。
-- 请求：`multipart/form-data`（`file`, `glossary`, `strip_toc`, `strip_cover`, `strip_revision_table`, `skip_vlm`, `keep_unconverted_originals`, `ai_layout_polish`）。
+- 请求：`multipart/form-data`（`file`, `glossary`, `strip_toc`, `strip_cover`, `strip_revision_table`, `skip_vlm`, `keep_unconverted_originals`, `ai_layout_polish`, `force_reconvert`）。
 - 响应：`201 Created`，返回 `JobDetail`。
 - 错误码：
   - `400`：非 `.docx` 或解析失败
@@ -124,7 +125,7 @@
 获取当前用户所属任务完整详情（`JobDetail`）。非属主或已过期返回 `404`。
 
 ### 2.5 `DELETE /api/jobs/:id`
-删除当前用户所属任务（取消运行中协程、清理数据库记录与磁盘目录）。非属主返回 `404`。
+删除当前用户所属任务（清理个人数据库记录与工作目录，共享转换继续执行）。非属主返回 `404`。
 - 响应：`200 OK` `{ "deleted": true }`。
 
 ### 2.6 `POST /api/jobs/:id/extend`
@@ -161,3 +162,18 @@
   - `Cache-Control: private, no-store`
   - `Content-Disposition: attachment; filename="..."; filename*=UTF-8''...`
   - `Access-Control-Expose-Headers: Content-Disposition`
+
+## 3. 转换复用和管理员接口
+
+`POST /api/jobs` 增加可选表单字段 `force_reconvert=true`，默认复用。仍返回 201 与独立 JobDetail，命中可直接返回 done。仅允许实际上传。个人删除和到期均不直接删除系统原件。
+
+以下 GET 接口要求 JWT 和 `markdocx_admin` 或 `super_admin`。未登录返回 401，非管理员返回 403，资源不存在返回 404。列表支持 page、page_size（默认 25，最大 100）、q，响应为 items、total。无管理写入或导出接口。
+
+| 路径 | 内容 |
+| --- | --- |
+| /api/admin/documents | 按原件列出文件大小、代表文件名、哈希、上传人数、次数、版本数和时间，支持任意历史文件名搜索 |
+| /api/admin/documents/:id | 原件信息与标准版本列表 |
+| /api/admin/uploads | 上传记录，可按 document_id 筛选，支持用户名和文件名搜索。方式为 new、hit、joined、forced、legacy |
+| /api/admin/conversions/:id | 标准 Markdown 与图片状态，排除个人修改 |
+| /api/admin/conversions/:id/images/:image | 鉴权图片预览 |
+| /api/admin/stats | 原件数、上传和实际转换次数、命中与合并次数、累计上传、原件及产物字节数 |

@@ -531,3 +531,11 @@ export function computeQuotaPercent(used: number, max: number): number {
   }
   return Math.min(100, Math.round((used / max) * 100));
 }
+
+export function canViewLibrary(roles?: string[] | null): boolean {
+  return Boolean(roles?.some((role) => role === 'super_admin' || role === 'markdocx_admin'));
+}
+
+export function reuseRate(hits: number, joined: number, uploads: number): string {
+  return `${(uploads ? ((hits + joined) * 100) / uploads : 0).toFixed(1)}%`;
+}

@@ -34,6 +34,7 @@ export interface HealthInfo {
   max_upload_mb: number;
   ref_doc_max_bytes: number;
   retention_days?: number;
+  asset_retention_days?: number;
   auth_required?: boolean;
   standalone_mode?: boolean;
   max_jobs_per_user?: number;

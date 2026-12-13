@@ -23,6 +23,7 @@ type PrepOptions struct {
 }
 
 type PreparedImage struct {
+	DecodeFailed bool
 	Asset        *docxparser.ImageAsset
 	PreparedPath string
 	PreparedCT   string
@@ -78,6 +79,7 @@ func PrepareImages(assets []*docxparser.ImageAsset, opts PrepOptions) ([]*Prepar
 		} else {
 			img, format, decErr := image.Decode(bytes.NewReader(a.RawBytes))
 			if decErr != nil {
+				item.DecodeFailed = true
 				a.PreSkipped = true
 				a.SkipReason = fmt.Sprintf("无法解码图片格式 (%s)", a.Ext)
 				results = append(results, item)

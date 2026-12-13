@@ -58,6 +58,7 @@ convert:
 # ── 持久化存储、30 天保留期与按用户配额 ──
 storage:
   data_dir: "./data"                    # 持久化数据根目录（建议挂载外部持久卷）
+  asset_retention_days: 365            # 系统原件、版本及上传记录自最后上传起保留天数，个人引用优先
   retention_days: 30                    # 历史文档默认保留天数（默认 30 天）
   reap_interval_minutes: 60             # 过期文档后台清理扫描周期（分钟）
   max_running_jobs: 10                  # 全局并发转译任务数上限

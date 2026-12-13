@@ -3,6 +3,8 @@ import test from 'node:test';
 import type { ImageState, PreflightReport } from '../types/api.ts';
 import {
   collectPreflightIssues,
+  canViewLibrary,
+  reuseRate,
   computeQuotaPercent,
   computeScrollTargetTop,
   countSyntaxErrors,
@@ -398,4 +400,16 @@ test('computeQuotaPercent clamps values cleanly between 0 and 100', () => {
   assert.equal(computeQuotaPercent(25, 100), 25);
   assert.equal(computeQuotaPercent(150, 100), 100);
   assert.equal(computeQuotaPercent(10, 0), 0);
+});
+
+test('管理员入口仅向模块管理员及超级管理员开放', () => {
+  assert.equal(canViewLibrary(['user', 'markdocx_admin']), true);
+  assert.equal(canViewLibrary(['super_admin']), true);
+  assert.equal(canViewLibrary(['user', 'other_admin']), false);
+  assert.equal(canViewLibrary(null), false);
+});
+
+test('统计区分直接命中和合并执行，零分母不产生无效百分比', () => {
+  assert.equal(reuseRate(2, 1, 4), '75.0%');
+  assert.equal(reuseRate(0, 0, 0), '0.0%');
 });

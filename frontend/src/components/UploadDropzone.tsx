@@ -23,6 +23,7 @@ export const UploadDropzone: React.FC<UploadDropzoneProps> = ({
   const [skipVLM, setSkipVLM] = useState(false);
   const [keepUnconvertedOriginals, setKeepUnconvertedOriginals] = useState(false);
   const [aiLayoutPolish, setAiLayoutPolish] = useState(false);
+  const [force, setForce] = useState(false);
   const [glossary, setGlossary] = useState('');
   const [fileError, setFileError] = useState('');
 
@@ -54,6 +55,7 @@ export const UploadDropzone: React.FC<UploadDropzoneProps> = ({
     onSubmit({
       file: selectedFile,
       glossary,
+      force_reconvert: force,
       strip_toc: stripTOC,
       strip_cover: stripCover,
       strip_revision_table: stripRevisionTable,
@@ -129,12 +131,16 @@ export const UploadDropzone: React.FC<UploadDropzoneProps> = ({
           <div>
             <div className="code-markdocx-drop-title">拖拽 .docx 文件到此处，或点击选择文件</div>
             <div className="code-markdocx-muted">
-              单文件上限 {health?.max_upload_mb ?? 50} MB · 仅临时处理，不永久落库
+              单文件上限 {health?.max_upload_mb ?? 50} MB
             </div>
           </div>
         )}
       </div>
 
+      <p className="code-markdocx-muted">
+        系统保存原件和标准转换结果，供相同上传复用。管理员可查看标准结果及上传记录。个人编辑仅自己可见。
+        系统资产自最近上传起保留 {health?.asset_retention_days ?? 365} 天，仍被引用时继续保留。
+      </p>
       {fileError && <div className="code-markdocx-alert is-danger">{fileError}</div>}
 
       <div className="code-markdocx-options-grid">
@@ -204,6 +210,10 @@ export const UploadDropzone: React.FC<UploadDropzoneProps> = ({
               onChange={(e) => setAiLayoutPolish(e.target.checked)}
             />
             <span>转换完成后自动执行 AI 排版优化（仅调结构，不改正文）</span>
+          </label>
+          <label className="code-markdocx-check">
+            <input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} />
+            <span>强制重新转换（跳过已完成的版本，可能产生新的模型调用）</span>
           </label>
         </div>
 

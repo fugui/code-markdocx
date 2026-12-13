@@ -14,6 +14,7 @@ import {
 
 export interface MarkdownRendererProps {
   markdown: string;
+  readOnly?: boolean;
   assetUrlMap?: Record<string, string>;
 }
 
@@ -54,7 +55,7 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ lang, code }) => {
 
 function renderTokens(
   tokens: InlineToken[],
-  assetUrlMap: Record<string, string>,
+  imageSource: (url: string) => string,
   onZoomImage: (src: string, alt: string) => void,
   keyPrefix: string,
 ): React.ReactNode[] {
@@ -70,7 +71,8 @@ function renderTokens(
           </code>
         );
       case 'image': {
-        const resolved = resolveAssetImageUrl(token.url, assetUrlMap);
+        const resolved = imageSource(token.url);
+        if (!resolved) return <span key={key}>{token.alt}</span>;
         return (
           <img
             key={key}
@@ -92,7 +94,7 @@ function renderTokens(
             rel={isExternal ? 'noopener noreferrer' : undefined}
             className="code-markdocx-prose-link"
           >
-            {renderTokens(token.children, assetUrlMap, onZoomImage, `${key}-lnk`)}
+            {renderTokens(token.children, imageSource, onZoomImage, `${key}-lnk`)}
           </a>
         );
       }
@@ -113,19 +115,19 @@ function renderTokens(
       case 'bold':
         return (
           <strong key={key}>
-            {renderTokens(token.children, assetUrlMap, onZoomImage, `${key}-b`)}
+            {renderTokens(token.children, imageSource, onZoomImage, `${key}-b`)}
           </strong>
         );
       case 'strike':
         return (
           <del key={key}>
-            {renderTokens(token.children, assetUrlMap, onZoomImage, `${key}-del`)}
+            {renderTokens(token.children, imageSource, onZoomImage, `${key}-del`)}
           </del>
         );
       case 'italic':
         return (
           <em key={key}>
-            {renderTokens(token.children, assetUrlMap, onZoomImage, `${key}-em`)}
+            {renderTokens(token.children, imageSource, onZoomImage, `${key}-em`)}
           </em>
         );
     }
@@ -134,14 +136,14 @@ function renderTokens(
 
 function renderInlineNodes(
   text: string,
-  assetUrlMap: Record<string, string>,
+  imageSource: (url: string) => string,
   onZoomImage: (src: string, alt: string) => void,
   keyPrefix: string,
 ): React.ReactNode[] {
   if (!text) {
     return [];
   }
-  return renderTokens(tokenizeInlineMarkdown(text), assetUrlMap, onZoomImage, keyPrefix);
+  return renderTokens(tokenizeInlineMarkdown(text), imageSource, onZoomImage, keyPrefix);
 }
 
 function splitTableRow(rowLine: string): string[] {
@@ -187,6 +189,7 @@ function parseListLine(line: string): ParsedListItem | null {
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   markdown,
   assetUrlMap = {},
+  readOnly = false,
 }) => {
   const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
 
@@ -197,6 +200,12 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
       );
     }
 
+    // 管理员预览来自其他用户的文档，只加载已鉴权的本地图片。
+    const imageSource = (url: string) => {
+      if (!readOnly) return resolveAssetImageUrl(url, assetUrlMap);
+      const local = assetUrlMap[url.trim().replace(/^\.\//, '')];
+      return typeof local === 'string' && local.startsWith('blob:') ? local : '';
+    };
     const lines = markdown.split(/\r\n?|\n/);
     const elements: React.ReactNode[] = [];
     const seenHeadingIds = new Map<string, number>();
@@ -238,6 +247,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
           elements.push(
             <div key={`mermaid-${i}-${blockIdx}`} className="code-markdocx-prose-mermaid">
               <MermaidDiagram
+                enableExport={!readOnly}
                 chart={codeText}
                 mermaid={mermaid}
                 inlineMaxHeight={480}
@@ -272,7 +282,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
             id={headingId}
             className={`code-markdocx-prose-h is-h${level}`}
           >
-            {renderInlineNodes(rawText, assetUrlMap, openZoom, `h-${i}`)}
+            {renderInlineNodes(rawText, imageSource, openZoom, `h-${i}`)}
           </Tag>,
         );
         i++;
@@ -290,14 +300,14 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
       const standaloneImg = trimmed.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
       if (standaloneImg) {
         const alt = standaloneImg[1].replace(/\\\[/g, '[').replace(/\\\]/g, ']');
-        const resolved = resolveAssetImageUrl(stripMarkdownTitle(standaloneImg[2]), assetUrlMap);
+        const resolved = imageSource(stripMarkdownTitle(standaloneImg[2]));
         elements.push(
           <figure key={`fig-${i}`} className="code-markdocx-prose-figure">
             <img
-              src={resolved}
+              src={resolved || undefined}
               alt={alt}
               className="code-markdocx-prose-img"
-              onClick={() => openZoom(resolved, alt)}
+              onClick={() => resolved && openZoom(resolved, alt)}
             />
             {alt && <figcaption className="code-markdocx-prose-figcaption">{alt}</figcaption>}
           </figure>,
@@ -326,7 +336,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
                 {bodyLines.map((bLine, bIdx) =>
                   bLine.trim() ? (
                     <p key={bIdx}>
-                      {renderInlineNodes(bLine, assetUrlMap, openZoom, `al-${i}-${bIdx}`)}
+                      {renderInlineNodes(bLine, imageSource, openZoom, `al-${i}-${bIdx}`)}
                     </p>
                   ) : (
                     <div key={bIdx} className="code-markdocx-prose-spacer" />
@@ -341,7 +351,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
               {quoteLines.map((qLine, qIdx) =>
                 qLine.trim() ? (
                   <p key={qIdx}>
-                    {renderInlineNodes(qLine, assetUrlMap, openZoom, `bq-${i}-${qIdx}`)}
+                    {renderInlineNodes(qLine, imageSource, openZoom, `bq-${i}-${qIdx}`)}
                   </p>
                 ) : (
                   <div key={qIdx} className="code-markdocx-prose-spacer" />
@@ -382,7 +392,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
                   <tr>
                     {headers.map((col, idx) => (
                       <th key={idx} style={{ textAlign: aligns[idx] || 'left' }}>
-                        {renderInlineNodes(col, assetUrlMap, openZoom, `th-${i}-${idx}`)}
+                        {renderInlineNodes(col, imageSource, openZoom, `th-${i}-${idx}`)}
                       </th>
                     ))}
                   </tr>
@@ -394,7 +404,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
                         <td key={cIdx} style={{ textAlign: aligns[cIdx] || 'left' }}>
                           {renderInlineNodes(
                             row[cIdx] ?? '',
-                            assetUrlMap,
+                            imageSource,
                             openZoom,
                             `td-${i}-${rIdx}-${cIdx}`,
                           )}
@@ -433,7 +443,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
                   key={idx}
                   style={nestLevel > 0 ? { marginLeft: `${nestLevel * 1.25}rem` } : undefined}
                 >
-                  {renderInlineNodes(item.text, assetUrlMap, openZoom, `li-${i}-${idx}`)}
+                  {renderInlineNodes(item.text, imageSource, openZoom, `li-${i}-${idx}`)}
                 </li>
               );
             })}
@@ -470,7 +480,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
             {paraLines.map((pLine, pIdx) => (
               <React.Fragment key={pIdx}>
                 {pIdx > 0 && <br />}
-                {renderInlineNodes(pLine, assetUrlMap, openZoom, `p-${i}-${pIdx}`)}
+                {renderInlineNodes(pLine, imageSource, openZoom, `p-${i}-${pIdx}`)}
               </React.Fragment>
             ))}
           </p>,
@@ -482,7 +492,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
     }
 
     return elements;
-  }, [markdown, assetUrlMap]);
+  }, [markdown, assetUrlMap, readOnly]);
 
   return (
     <div className="code-markdocx-prose">

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"code-markdocx/config"
 	"code-markdocx/models"
 	"code-markdocx/pkg/docxparser"
 	"code-markdocx/pkg/mdpolish"
@@ -70,6 +71,7 @@ type BundleAsset struct {
 }
 
 type ImageFileMeta struct {
+	Digest      string
 	Path        string
 	ContentType string
 }
@@ -106,7 +108,7 @@ type Job struct {
 	StorageBytes           int64
 	ProgressDone           int
 	ProgressTotal          int
-	Cancel                 context.CancelFunc
+	Cancel                 context.CancelFunc `json:"-"`
 }
 
 type JobSummary struct {
@@ -148,6 +150,7 @@ type JobDetail struct {
 }
 
 type StoreOptions struct {
+	AssetRetentionDays  int
 	DataDir             string
 	RetentionDays       int
 	ReapIntervalMinutes int
@@ -182,6 +185,9 @@ type JobListResult struct {
 }
 
 type JobStore struct {
+	assetRetentionDays  int
+	library             [256]libraryShard
+	conversions         sync.WaitGroup
 	db                  *gorm.DB
 	dataDir             string
 	retentionDays       int
@@ -249,7 +255,11 @@ func NewJobStore(db *gorm.DB, opts StoreOptions) (*JobStore, error) {
 		refDocMaxBytes = 524288
 	}
 
+	if opts.AssetRetentionDays <= 0 {
+		opts.AssetRetentionDays = config.DefaultAssetRetentionDays
+	}
 	js := &JobStore{
+		assetRetentionDays:  opts.AssetRetentionDays,
 		db:                  db,
 		dataDir:             absDataDir,
 		retentionDays:       retentionDays,
@@ -361,6 +371,9 @@ func (s *JobStore) CreateJobDir(jobID string) (string, error) {
 
 func (s *JobStore) RecoverInterruptedJobs() (int64, error) {
 	now := time.Now()
+	if err := s.db.Model(&models.MarkdocxConversion{}).Where("status = ?", JobRunning).Updates(map[string]any{"status": JobFailed, "finished_at": now}).Error; err != nil {
+		return 0, err
+	}
 	res := s.db.Model(&models.MarkdocxJob{}).
 		Where("status = ?", string(JobRunning)).
 		Updates(map[string]any{
@@ -371,7 +384,9 @@ func (s *JobStore) RecoverInterruptedJobs() (int64, error) {
 	return res.RowsAffected, res.Error
 }
 
-func (s *JobStore) AddJob(job *Job) error {
+func (s *JobStore) AddJob(job *Job) error { return s.addJob(job, nil) }
+
+func (s *JobStore) addJob(job *Job, reg *registration) error {
 	if job == nil {
 		return fmt.Errorf("job is nil")
 	}
@@ -459,16 +474,18 @@ func (s *JobStore) AddJob(job *Job) error {
 
 	now := time.Now()
 	if job.Status == JobRunning {
-		var globalRunning int64
-		if err := s.db.Model(&models.MarkdocxJob{}).
-			Where("status = ?", string(JobRunning)).
-			Count(&globalRunning).Error; err != nil {
-			return err
+		if reg == nil || reg.mode != "joined" {
+			var active, legacy int64
+			if err := s.db.Model(&models.MarkdocxConversion{}).Where("status = ?", JobRunning).Count(&active).Error; err != nil {
+				return err
+			}
+			if err := s.db.Model(&models.MarkdocxJob{}).Where("status = ? AND conversion_id = ''", JobRunning).Count(&legacy).Error; err != nil {
+				return err
+			}
+			if int(active+legacy) >= s.maxRunningJobs {
+				return ErrTooManyJobs
+			}
 		}
-		if int(globalRunning) >= s.maxRunningJobs {
-			return ErrTooManyJobs
-		}
-
 		var userRunning int64
 		if err := s.db.Model(&models.MarkdocxJob{}).
 			Where("owner_user_id = ? AND status = ?", job.OwnerUserID, string(JobRunning)).
@@ -535,6 +552,11 @@ func (s *JobStore) AddJob(job *Job) error {
 	}
 
 	if err := s.db.Transaction(func(tx *gorm.DB) error {
+		if reg != nil {
+			if err := reg.save(tx, &jobRow); err != nil {
+				return err
+			}
+		}
 		if err := tx.Create(&jobRow).Error; err != nil {
 			return err
 		}
@@ -687,7 +709,7 @@ func (s *JobStore) DeleteJob(ownerUserID uint, id string) error {
 	}
 
 	if dir, err := s.jobDir(id); err == nil {
-		_ = os.RemoveAll(dir)
+		removeResource(dir)
 	}
 	return nil
 }
@@ -1193,22 +1215,18 @@ func (s *JobStore) LoadStats() (runningJobs int, totalJobs int, pendingVLMImages
 	}
 	totalJobs = int(total)
 
-	var runningRows []struct {
-		ProgressDone  int
-		ProgressTotal int
+	// 已删除全部个人副本的转换仍计入运行负载。
+	var load struct{ Running, Pending int }
+	if err := s.db.Raw(`SELECT count(*) AS running, coalesce(sum(pending),0) AS pending FROM (
+ SELECT c.id, max(j.progress_total - j.progress_done) AS pending
+ FROM markdocx_conversions c LEFT JOIN markdocx_jobs j ON j.conversion_id=c.id
+ WHERE c.status='running' GROUP BY c.id
+ UNION ALL
+ SELECT id, progress_total-progress_done FROM markdocx_jobs WHERE status='running' AND conversion_id=''
+ ) AS active`).Scan(&load).Error; err != nil {
+		log.Printf("统计运行负载失败: %v", err)
 	}
-	if err := s.db.Model(&models.MarkdocxJob{}).
-		Select("progress_done, progress_total").
-		Where("status = ?", string(JobRunning)).
-		Scan(&runningRows).Error; err != nil {
-		log.Printf("[code-markdocx] 统计运行中任务负载失败: %v", err)
-	}
-	runningJobs = len(runningRows)
-	for _, r := range runningRows {
-		if rem := r.ProgressTotal - r.ProgressDone; rem > 0 {
-			pendingVLMImages += rem
-		}
-	}
+	runningJobs, pendingVLMImages = load.Running, load.Pending
 	return runningJobs, totalJobs, pendingVLMImages
 }
 
@@ -1220,30 +1238,33 @@ func (s *JobStore) ReapExpiredOnce(now time.Time) (int, error) {
 		Pluck("id", &expiredIDs).Error; err != nil {
 		return 0, err
 	}
-	if len(expiredIDs) == 0 {
-		return 0, nil
-	}
 
 	reaped := 0
 	for _, id := range expiredIDs {
 		mu := s.jobMutex(id)
 		mu.Lock()
-		if dir, err := s.jobDir(id); err == nil {
-			_ = os.RemoveAll(dir)
-		}
+		// 取得任务锁后复核到期时间，避免删除扫描期间已顺延的任务。
+		removed := false
 		err := s.db.Transaction(func(tx *gorm.DB) error {
-			if err := tx.Where("job_id = ?", id).Delete(&models.MarkdocxJobImage{}).Error; err != nil {
-				return err
+			res := tx.Where("id = ? AND expires_at < ? AND status <> ?", id, now, JobRunning).Delete(&models.MarkdocxJob{})
+			if res.Error != nil || res.RowsAffected == 0 {
+				return res.Error
 			}
-			return tx.Where("id = ? AND status <> ?", id, string(JobRunning)).Delete(&models.MarkdocxJob{}).Error
+			removed = true
+			return tx.Where("job_id = ?", id).Delete(&models.MarkdocxJobImage{}).Error
 		})
+		if err == nil && removed {
+			if dir, pathErr := s.jobDir(id); pathErr == nil {
+				removeResource(dir)
+			}
+			reaped++
+		}
 		mu.Unlock()
 		if err != nil {
 			return reaped, err
 		}
-		reaped++
 	}
-	return reaped, nil
+	return reaped, s.reapLibrary(now)
 }
 
 func (s *JobStore) reapLoop() {
@@ -1285,6 +1306,7 @@ func (s *JobStore) Close() {
 		fn()
 	}
 
+	s.conversions.Wait()
 	if _, err := s.RecoverInterruptedJobs(); err != nil {
 		log.Printf("[code-markdocx] 停机标记中断任务失败: %v", err)
 	}
@@ -1525,27 +1547,31 @@ func writeGzipJSONAtomic(targetPath string, v any) (int64, error) {
 }
 
 func loadDocIRFromDisk(path string) (*docxparser.DocumentIR, error) {
+	var doc docxparser.DocumentIR
+	if err := readGzipJSON(path, &doc); err != nil {
+		return nil, err
+	}
+	return &doc, nil
+}
+
+func readGzipJSON(path string, dst any) error {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer f.Close()
 
 	gzr, err := gzip.NewReader(f)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer gzr.Close()
 
 	data, err := io.ReadAll(gzr)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var doc docxparser.DocumentIR
-	if err := json.Unmarshal(data, &doc); err != nil {
-		return nil, err
-	}
-	return &doc, nil
+	return json.Unmarshal(data, dst)
 }
 
 func mustMarshalJSON(v any) string {

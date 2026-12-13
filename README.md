@@ -1,6 +1,6 @@
 # Code-Markdocx — Word (.docx) 转 Markdown & UML 转 Mermaid 工作台
 
-面向 `code-archdoc` 与企业研发文档的轻量级、**支持用户隔离与 30 天持久化**的 `.docx → Markdown` 智能转换子系统（兼容 CLI 零数据库离线批量模式与 `code-bench` 微前端集成）。
+面向 `code-archdoc` 与企业研发文档的轻量级、**支持原件去重、标准版本复用与个人审阅**的 `.docx → Markdown` 智能转换子系统（兼容 CLI 零数据库离线批量模式与 `code-bench` 微前端集成）。
 
 ## 核心特性
 
@@ -18,13 +18,20 @@
 3. **图文对照审阅、规则排版规整与 AI 结构化排版**：
    - 左侧原图放大对照，右侧实时渲染 Mermaid；前端自动校验语法并在出错时提供「AI 一键修复」和「指令重转」。
    - 支持规则自动规整与可选 AI 排版优化（支持跨重启撤销），内建 `code-archdoc` 合规预检（512 KB 体积预警、Token 估算、零 Base64、疑似凭据提醒，支持按二级标题拆分及含原图打包导出 `.zip`）。
-4. **用户隔离与 30 天持久化保留**：
+4. **个人工作副本与独立保留期**：
    - **Owner-Only 严格隔离**：Web 服务全面接入平台统一 JWT 鉴权（`code-common/backend/auth`），每个用户仅可见、可编辑、可导出自己上传的历史文档（非属主访问统一返回 `404`）。
-   - **30 天持久化与按用户配额**：元数据与文本存 PostgreSQL（`markdocx_jobs` / `markdocx_job_images`），原图与中间 IR（`doc_ir.json.gz`）持久保存至 `storage.data_dir`，默认保留 **30 天**，支持历史文档继续审阅、顺延 30 天、检索分页及服务重启自动恢复。
+   - **30 天持久化与按用户配额**：元数据与文本存 PostgreSQL（`markdocx_jobs` / `markdocx_job_images`），个人图片引用与中间 IR（`doc_ir.json.gz`）持久保存至 `storage.data_dir`，默认保留 **30 天**，支持历史文档继续审阅、顺延 30 天、检索分页及服务重启自动恢复。
+
+5. **系统文档库（Web）**
+   - 在同一可信部署内，每次上传完整 DOCX，服务端使用 SHA-256 去重。相同原件、转换选项、术语、模型和引擎版本复用完整标准结果，并发上传共享执行。支持强制重转，失败和降级版本不作为命中结果。
+   - 每次上传创建独立工作副本，个人的重试、编辑和删除互不影响。删除个人记录后，系统原件、标准版本和上传记录仍按最近上传时间保留，`storage.asset_retention_days` 默认 365 天，存在任务引用时继续保留。
+   - `markdocx_admin` 和 `super_admin` 可在「文档管理」只读查询全部原件索引、标准结果与图片、转换记录和统计。个人副本仍仅属主可见。旧任务保留原功能，重新上传后才有原件索引。
 
 ## 快速开始
 
 ### 1. 构建与启动 Web 工作台
+
+部署前请核对[升级与原件留存说明](docs/06-ops/01-deployment-and-migration.md)。使用单服务进程以及支持硬链接的本地持久卷。
 
 ```bash
 cp config.yaml.example config.yaml

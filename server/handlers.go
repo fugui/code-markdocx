@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -62,6 +63,7 @@ func RegisterRoutes(r *gin.Engine, h *Handlers) {
 		protected := api.Group("")
 		protected.Use(h.requireAuthenticatedUser())
 		protected.Use(commonAudit.Middleware(config.ModuleKey))
+		h.registerAdmin(protected)
 		{
 			protected.GET("/auth/me", h.GetMe)
 			protected.GET("/jobs", h.ListJobs)
@@ -94,6 +96,7 @@ func (h *Handlers) Health(c *gin.Context) {
 		"max_upload_mb":           h.cfg.Server.MaxUploadMB,
 		"ref_doc_max_bytes":       h.cfg.Convert.RefDocMaxBytes,
 		"retention_days":          h.cfg.Storage.EffectiveRetentionDays(),
+		"asset_retention_days":    h.store.assetRetentionDays,
 		"auth_required":           true,
 		"standalone_mode":         h.cfg.Auth.StandaloneMode,
 		"max_jobs_per_user":       h.cfg.Storage.MaxJobsPerUser,
@@ -171,23 +174,61 @@ func (h *Handlers) CreateJob(c *gin.Context) {
 	}
 	glossary := strings.TrimSpace(c.PostForm("glossary"))
 
+	jobID := uuid.NewString()
+	operator := formatOperatorDisplay(ownerID, ownerName, ownerEmail)
+	user := &Job{
+		ID: jobID, OwnerUserID: ownerID, OwnerName: ownerName, OwnerEmail: ownerEmail,
+		Filename: filename, FileSize: int64(len(docxBytes)), Operator: operator,
+		Options: opts, GlossaryHints: glossary,
+	}
+	if err := h.submit(docxBytes, user, parseBoolForm(c.PostForm("force_reconvert"), false)); err != nil {
+		switch {
+		case errors.Is(err, errParseDocument):
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		case errors.Is(err, ErrTooManyJobs), errors.Is(err, ErrTooManyUserRunningJobs), errors.Is(err, ErrUserQuotaExceeded), errors.Is(err, ErrStorageQuotaExceeded):
+			c.JSON(http.StatusTooManyRequests, gin.H{"error": err.Error()})
+		default:
+			log.Printf("创建转换任务失败 job=%s: %v", jobID, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "创建转换任务失败"})
+		}
+		return
+	}
+	detail, err := h.store.GetDetail(ownerID, jobID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	running, _, pending := h.store.LoadStats()
+	log.Printf("[code-markdocx] 开始转换: job=%s user=%s ip=%s file=%q size=%s images=%d(待VLM:%d) | 服务器负载: running_jobs=%d/%d, pending_vlm_images=%d",
+		jobID, operator, c.ClientIP(), filename, formatLogSize(user.FileSize), len(detail.Images),
+		detail.Preflight.ImageStats.Pending, running, h.store.maxRunningJobs, pending)
+	commonAudit.SetAuditContext(
+		c,
+		config.ModuleKey,
+		"create_job",
+		commonModels.AuditLevelP2,
+		fmt.Sprintf("上传并创建文档转换任务: %s", filename),
+		"job",
+		jobID,
+		filename,
+		nil,
+		gin.H{"filename": filename, "images": len(detail.Images), "status": detail.Status},
+	)
+	c.JSON(http.StatusCreated, detail)
+}
+
+var errParseDocument = errors.New("解析 .docx 失败")
+
+func (h *Handlers) prepare(docxBytes []byte, opts JobOptions, glossary, workDir string) (*Job, batchInputs, bool, error) {
 	doc, err := docxparser.ParseBytes(docxBytes, docxparser.ParseOptions{
 		StripTOC:           opts.StripTOC,
 		StripCover:         opts.StripCover,
 		StripRevisionTable: opts.StripRevisionTable,
 	})
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "解析 .docx 失败: " + err.Error()})
-		return
+		return nil, batchInputs{}, false, fmt.Errorf("%w: %v", errParseDocument, err)
 	}
 	formatStats := mdpolish.FormatDocument(doc)
-
-	jobID := uuid.NewString()
-	workDir, err := h.store.CreateJobDir(jobID)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "创建临时工作目录失败"})
-		return
-	}
 
 	imgDir := filepath.Join(workDir, "images")
 	prepped, err := imgprep.PrepareImages(doc.Images, imgprep.PrepOptions{
@@ -198,11 +239,9 @@ func (h *Handlers) CreateJob(c *gin.Context) {
 		OutputDir:           imgDir,
 	})
 	if err != nil {
-		_ = os.RemoveAll(workDir)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "图片预处理失败: " + err.Error()})
-		return
+		return nil, batchInputs{}, false, err
 	}
-
+	partial := false
 	states := make(map[string]*mdpolish.ImageState, len(prepped))
 	imageOrder := make([]string, 0, len(prepped))
 	imageFiles := make(map[string]ImageFileMeta, len(prepped))
@@ -213,12 +252,18 @@ func (h *Handlers) CreateJob(c *gin.Context) {
 
 	for _, p := range prepped {
 		a := p.Asset
+		partial = partial || p.DecodeFailed
+		// 任务只保留预处理后的图片，释放解压后的原始图片引用。
+		a.RawBytes = nil
 		imageOrder = append(imageOrder, a.ID)
 		assetFilename := ""
 		hasImageFile := false
 		if p.PreparedPath != "" {
-			imageFiles[a.ID] = ImageFileMeta{Path: p.PreparedPath, ContentType: p.PreparedCT}
 			assetFilename = filepath.Base(p.PreparedPath)
+			imageFiles[a.ID] = ImageFileMeta{
+				Path: filepath.Join("images", assetFilename), ContentType: p.PreparedCT,
+				Digest: fmt.Sprintf("%x", sha256.Sum256(p.PreparedData)),
+			}
 			hasImageFile = true
 		}
 		st := &mdpolish.ImageState{
@@ -242,6 +287,7 @@ func (h *Handlers) CreateJob(c *gin.Context) {
 		case a.PreSkipped:
 			st.Status = mdpolish.StatusSkipped
 		case a.UnsupportedVector:
+			partial = true
 			st.Status = mdpolish.StatusUnsupportedVector
 		case opts.SkipVLM:
 			if opts.KeepUnconvertedOriginals && hasImageFile {
@@ -255,6 +301,7 @@ func (h *Handlers) CreateJob(c *gin.Context) {
 				st.SkipReason = "已选择跳过 VLM 识图"
 			}
 		case !vlmConfigured:
+			partial = true
 			if opts.KeepUnconvertedOriginals && hasImageFile {
 				st.KeepOriginal = true
 				st.Skipped = false
@@ -289,105 +336,22 @@ func (h *Handlers) CreateJob(c *gin.Context) {
 	}
 	totalProgress := len(vlmInputs) + len(codeTasks) + len(layoutChunks)
 
-	operator := formatOperatorDisplay(ownerID, ownerName, ownerEmail)
-	clientIP := c.ClientIP()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	job := &Job{
-		ID:            jobID,
-		OwnerUserID:   ownerID,
-		OwnerName:     ownerName,
-		OwnerEmail:    ownerEmail,
-		Filename:      filename,
-		FileSize:      int64(len(docxBytes)),
-		Operator:      operator,
-		GlossaryHints: glossary,
-		Options:       opts,
-		Status:        JobDone,
-		WorkDir:       workDir,
-		Doc:           doc,
-		FormatStats:   formatStats,
-		ImageOrder:    imageOrder,
-		Images:        states,
-		ImageFiles:    imageFiles,
-		ProgressTotal: totalProgress,
-		Cancel:        cancel,
+	base := &Job{
+		Options: opts, Doc: doc, FormatStats: formatStats, Status: JobDone, ProgressTotal: totalProgress,
+		ImageOrder: imageOrder, Images: states, ImageFiles: imageFiles,
 	}
 	if totalProgress > 0 {
-		job.Status = JobRunning
+		base.Status = JobRunning
 	}
-
-	if err := h.store.AddJob(job); err != nil {
-		cancel()
-		_ = os.RemoveAll(workDir)
-		if errors.Is(err, ErrTooManyJobs) ||
-			errors.Is(err, ErrTooManyUserRunningJobs) ||
-			errors.Is(err, ErrUserQuotaExceeded) ||
-			errors.Is(err, ErrStorageQuotaExceeded) {
-			c.JSON(http.StatusTooManyRequests, gin.H{"error": err.Error()})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-
-	var skippedCount, vectorCount, keptOrigCount, failedCount int
-	for _, st := range states {
-		switch {
-		case st.Skipped || st.Status == mdpolish.StatusSkipped:
-			skippedCount++
-		case st.UnsupportedVector || st.Status == mdpolish.StatusUnsupportedVector:
-			vectorCount++
-		case st.KeepOriginal:
-			keptOrigCount++
-		case st.Status == mdpolish.StatusFailed:
-			failedCount++
-		}
-	}
-	runningJobs, totalJobs, pendingVLM := h.store.LoadStats()
-	log.Printf(
-		"[code-markdocx] 开始转换: job=%s user=%s ip=%s file=%q size=%s images=%d(待VLM:%d, 跳过:%d, 矢量降级:%d, 原图:%d, 失败:%d) code_polish=%d | 服务器负载: running_jobs=%d/%d, pending_vlm_images=%d",
-		jobID, operator, clientIP, filename, formatLogSize(int64(len(docxBytes))),
-		len(states), len(vlmInputs), skippedCount, vectorCount, keptOrigCount, failedCount,
-		len(codeTasks), runningJobs, totalJobs, pendingVLM,
-	)
-
-	if totalProgress > 0 {
-		go h.runBatchVLM(ctx, jobID, vlmInputs, codeTasks, layoutChunks)
-	}
-
-	detail, err := h.store.GetDetail(ownerID, jobID)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	commonAudit.SetAuditContext(
-		c,
-		config.ModuleKey,
-		"create_job",
-		commonModels.AuditLevelP2,
-		fmt.Sprintf("上传并创建文档转换任务: %s", filename),
-		"job",
-		jobID,
-		filename,
-		nil,
-		gin.H{"filename": filename, "images": len(states), "status": detail.Status},
-	)
-	c.JSON(http.StatusCreated, detail)
+	return base, batchInputs{vlmInputs, codeTasks, layoutChunks}, partial, nil
 }
 
-func (h *Handlers) runBatchVLM(
-	ctx context.Context,
-	jobID string,
-	inputs []vlm.ConvertImageInput,
-	codeTasks []mdpolish.CodePolishTask,
-	layoutChunks []vlm.LayoutPolishInput,
-) {
-	start := time.Now()
+func (h *Handlers) runBatchVLM(ctx context.Context, run *conversionRun, batch batchInputs) {
+	inputs, codeTasks, layoutChunks := batch.images, batch.code, batch.layout
 	if len(inputs) > 0 {
 		vlm.ProcessBatch(ctx, h.vlmClient, inputs, h.cfg.VLM.MaxConcurrency, func(prog vlm.BatchProgress) {
-			_ = h.store.MutateJobSystem(jobID, false, func(job *Job) {
-				job.ProgressDone = prog.Done
+			run.update(false, prog.Err != nil || prog.Result == nil, func(job *Job) {
+				job.ProgressDone = max(job.ProgressDone, prog.Done)
 				st := job.Images[prog.ImageID]
 				if st == nil {
 					return
@@ -416,12 +380,12 @@ func (h *Handlers) runBatchVLM(
 			codeInputs = append(codeInputs, t.Input)
 		}
 		codeResults := vlm.ProcessCodePolishBatch(ctx, h.vlmClient, codeInputs, h.cfg.VLM.MaxConcurrency, func(prog vlm.CodePolishProgress) {
-			_ = h.store.MutateJobSystem(jobID, false, func(job *Job) {
-				job.ProgressDone = baseDone + prog.Done
+			run.update(false, prog.Err != nil || prog.Result == nil, func(job *Job) {
+				job.ProgressDone = max(job.ProgressDone, baseDone+prog.Done)
 			})
 		})
 		if len(codeResults) > 0 {
-			_ = h.store.MutateJobSystem(jobID, true, func(job *Job) {
+			run.update(true, false, func(job *Job) {
 				mdpolish.ApplyCodePolishResults(job.Doc, codeTasks, codeResults)
 			})
 		}
@@ -430,13 +394,13 @@ func (h *Handlers) runBatchVLM(
 	if len(layoutChunks) > 0 && ctx.Err() == nil {
 		baseDone := len(inputs) + len(codeTasks)
 		layoutResults, layoutErr := vlm.ProcessLayoutPolishBatch(ctx, h.vlmClient, layoutChunks, h.cfg.VLM.MaxConcurrency, func(prog vlm.LayoutPolishProgress) {
-			_ = h.store.MutateJobSystem(jobID, false, func(job *Job) {
-				job.ProgressDone = baseDone + prog.Done
+			run.update(false, prog.Err != nil || prog.Result == nil, func(job *Job) {
+				job.ProgressDone = max(job.ProgressDone, baseDone+prog.Done)
 			})
 		})
 		if layoutErr == nil && len(layoutResults) > 0 {
 			allOps, orderedIDs := collectLayoutOps(layoutChunks, layoutResults)
-			_ = h.store.MutateJobSystem(jobID, true, func(job *Job) {
+			run.update(true, false, func(job *Job) {
 				if job.Doc == nil {
 					return
 				}
@@ -454,35 +418,7 @@ func (h *Handlers) runBatchVLM(
 		}
 	}
 
-	var (
-		filename string
-		operator string
-		status   JobStatus
-		stats    mdpolish.ImageStats
-	)
-	_ = h.store.MutateJobSystem(jobID, false, func(job *Job) {
-		if ctx.Err() != nil {
-			job.Status = JobFailed
-			job.Error = "任务已取消"
-		} else {
-			job.Status = JobDone
-		}
-		filename = job.Filename
-		operator = job.Operator
-		status = job.Status
-		stats = job.Preflight.ImageStats
-	})
-
-	runningJobs, totalJobs, pendingVLM := h.store.LoadStats()
-	if operator == "" {
-		operator = "anonymous"
-	}
-	log.Printf(
-		"[code-markdocx] 转换完成: job=%s user=%s file=%q status=%s elapsed=%s images=%d(完成:%d, 失败:%d, 原图:%d, 跳过:%d) | 服务器负载: running_jobs=%d/%d, pending_vlm_images=%d",
-		jobID, operator, filename, status, time.Since(start).Round(time.Millisecond),
-		stats.Total, stats.Done, stats.Failed, stats.KeptOriginal, stats.Skipped,
-		runningJobs, totalJobs, pendingVLM,
-	)
+	run.finish(ctx)
 }
 
 func applyVLMResult(st *mdpolish.ImageState, res *vlm.VLMResult) {

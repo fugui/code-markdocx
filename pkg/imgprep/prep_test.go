@@ -70,3 +70,16 @@ func TestPrepareImagesFiltersTinyDedupesLogoDownscalesAndFlagsEMF(t *testing.T) 
 		t.Fatalf("expected UnsupportedVector=true when soffice is missing")
 	}
 }
+
+func TestUnreadableImageDegradesConversion(t *testing.T) {
+	items, err := PrepareImages([]*docxparser.ImageAsset{
+		{ID: "img-bad", Ext: ".png", RawBytes: []byte("broken")},
+		{ID: "img-icon", Ext: ".png", RawBytes: makePNG(t, 8, 8)},
+	}, PrepOptions{})
+	if err != nil || len(items) != 2 {
+		t.Fatalf("图片预处理失败: %v", err)
+	}
+	if !items[0].DecodeFailed || items[1].DecodeFailed {
+		t.Fatal("需区分解码失败与主动去噪")
+	}
+}

@@ -13,6 +13,7 @@ import (
 // AllOwnModels 返回本模块全部自有 GORM 模型（统一以 markdocx_ 为表前缀）。
 func AllOwnModels() []any {
 	return []any{
+		&MarkdocxDocument{}, &MarkdocxConversion{}, &MarkdocxUpload{},
 		&MarkdocxJob{},
 		&MarkdocxJobImage{},
 	}

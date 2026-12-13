@@ -12,6 +12,8 @@ import {
 } from '@code/common';
 import { fetchCurrentUser } from './api/client';
 import { MODULE_BASE_PATH, MODULE_TITLE } from './constants';
+import { LibraryPage } from './pages/LibraryPage';
+import { canViewLibrary } from './utils/markdocxUtils';
 import { JobsPage } from './pages/JobsPage';
 import { WorkbenchPage } from './pages/WorkbenchPage';
 import type { CurrentUserInfo } from './types/api';
@@ -37,6 +39,8 @@ const EmbeddedRoutes: React.FC = () => {
           element={<WorkbenchPage routePrefix={MODULE_BASE_PATH} />}
         />
 
+        <Route path="/admin" element={<LibraryPage />} />
+        <Route path={`${MODULE_BASE_PATH}/admin`} element={<LibraryPage />} />
         <Route path="/jobs" element={<JobsPage routePrefix={MODULE_BASE_PATH} />} />
         <Route
           path={`${MODULE_BASE_PATH}/jobs`}
@@ -58,6 +62,7 @@ const EmbeddedRoutes: React.FC = () => {
 const StandaloneShell: React.FC = () => {
   const location = useLocation();
   const { theme, toggleTheme } = useTheme('light');
+  const isAdminPage = location.pathname === '/admin';
   const isJobs = location.pathname === '/jobs';
 
   const [checkingAuth, setCheckingAuth] = useState(true);
@@ -110,8 +115,8 @@ const StandaloneShell: React.FC = () => {
     return (
       <UnifiedLogin
         systemName={MODULE_TITLE}
-        systemSubtitle="文档转译 · 私有留存 30 天"
-        systemDesc="所有转换文档均按个人账号严格隔离存储，支持 30 天内随时回看、AI 排版与打包导出。"
+        systemSubtitle="文档转译 · 独立审阅"
+        systemDesc="系统保存原件和标准转换结果。个人历史支持独立审阅、AI 排版与打包导出。"
         onLoginSuccess={() => void verifyAuth()}
       />
     );
@@ -129,7 +134,7 @@ const StandaloneShell: React.FC = () => {
         <nav className="code-markdocx-topbar-nav">
           <Link
             to="/workbench"
-            className={`code-markdocx-nav-link ${!isJobs ? 'is-active' : ''}`}
+            className={`code-markdocx-nav-link ${!isJobs && !isAdminPage ? 'is-active' : ''}`}
           >
             <UploadCloud size={15} />
             <span>转换工作台</span>
@@ -141,6 +146,9 @@ const StandaloneShell: React.FC = () => {
             <ListChecks size={15} />
             <span>历史文档</span>
           </Link>
+          {canViewLibrary(currentUser.roles) && (
+            <Link to="/admin" className={`code-markdocx-nav-link ${isAdminPage ? 'is-active' : ''}`}>文档管理</Link>
+          )}
           <span className="code-markdocx-user-badge" title={currentUser.email || currentUser.username}>
             {currentUser.name || currentUser.username}
           </span>
@@ -167,6 +175,7 @@ const StandaloneShell: React.FC = () => {
         <Routes>
           <Route path="/" element={<Navigate to="/workbench" replace />} />
           <Route path="/workbench" element={<WorkbenchPage routePrefix="" />} />
+          {canViewLibrary(currentUser.roles) && <Route path="/admin" element={<LibraryPage />} />}
           <Route path="/jobs" element={<JobsPage routePrefix="" />} />
           <Route path="/jobs/:jobId" element={<WorkbenchPage routePrefix="" />} />
           <Route path="*" element={<Navigate to="/workbench" replace />} />

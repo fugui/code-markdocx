@@ -86,6 +86,7 @@ func main() {
 
 	store, err := server.NewJobStore(db, server.StoreOptions{
 		DataDir:             cfg.Storage.EffectiveDataDir(),
+		AssetRetentionDays:  cfg.Storage.AssetRetentionDays,
 		RetentionDays:       cfg.Storage.EffectiveRetentionDays(),
 		ReapIntervalMinutes: cfg.Storage.ReapIntervalMinutes,
 		MaxRunningJobs:      cfg.Storage.MaxRunningJobs,

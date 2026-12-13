@@ -20,6 +20,9 @@ func TestLoadConfigMissingReturnsDefaults(t *testing.T) {
 	if cfg.VLM.IsConfigured() {
 		t.Fatalf("empty VLM should not be configured")
 	}
+	if cfg.Storage.AssetRetentionDays != 365 {
+		t.Fatal("默认原件保留期应为 365 天")
+	}
 	if cfg.Storage.RetentionDays != 30 {
 		t.Fatalf("expected default retention_days 30, got %d", cfg.Storage.RetentionDays)
 	}
@@ -60,6 +63,7 @@ auth:
 storage:
   data_dir: "/var/lib/markdocx"
   retention_days: 45
+  asset_retention_days: 180
   max_jobs_per_user: 200
   max_storage_mb_per_user: 1024
 `
@@ -94,7 +98,7 @@ storage:
 	if cfg.Auth.JWTSecret != "shared-secret" || !cfg.Auth.StandaloneMode {
 		t.Fatalf("unexpected auth config: %+v", cfg.Auth)
 	}
-	if cfg.Storage.EffectiveDataDir() != "/var/lib/markdocx" || cfg.Storage.RetentionDays != 45 {
+	if cfg.Storage.EffectiveDataDir() != "/var/lib/markdocx" || cfg.Storage.RetentionDays != 45 || cfg.Storage.AssetRetentionDays != 180 {
 		t.Fatalf("unexpected storage config: %+v", cfg.Storage)
 	}
 	if cfg.Storage.MaxJobsPerUser != 200 || cfg.Storage.MaxStorageMBPerUser != 1024 {
@@ -118,6 +122,9 @@ storage:
 	}
 	if cfg.Storage.EffectiveDataDir() != "/legacy/tmp_jobs" {
 		t.Fatalf("expected fallback to legacy temp_dir, got %s", cfg.Storage.EffectiveDataDir())
+	}
+	if cfg.Storage.AssetRetentionDays != 365 {
+		t.Fatal("默认原件保留期应为 365 天")
 	}
 	if cfg.Storage.RetentionDays != 30 {
 		t.Fatalf("expected retention_days default 30, got %d", cfg.Storage.RetentionDays)

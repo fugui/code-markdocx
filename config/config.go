@@ -80,7 +80,10 @@ type ConvertConfig struct {
 	RefDocMaxBytes      int64  `yaml:"ref_doc_max_bytes"`
 }
 
+const DefaultAssetRetentionDays = 365
+
 type StorageConfig struct {
+	AssetRetentionDays  int    `yaml:"asset_retention_days"`
 	DataDir             string `yaml:"data_dir"`
 	RetentionDays       int    `yaml:"retention_days"`
 	ReapIntervalMinutes int    `yaml:"reap_interval_minutes"`
@@ -161,6 +164,7 @@ func DefaultConfig() *Config {
 			RefDocMaxBytes:      524288,
 		},
 		Storage: StorageConfig{
+			AssetRetentionDays:  DefaultAssetRetentionDays,
 			DataDir:             "./data",
 			RetentionDays:       30,
 			ReapIntervalMinutes: 60,
@@ -274,6 +278,9 @@ func applyDefaults(cfg *Config) {
 		} else {
 			cfg.Storage.DataDir = def.Storage.DataDir
 		}
+	}
+	if cfg.Storage.AssetRetentionDays <= 0 {
+		cfg.Storage.AssetRetentionDays = DefaultAssetRetentionDays
 	}
 	if cfg.Storage.RetentionDays <= 0 {
 		cfg.Storage.RetentionDays = def.Storage.RetentionDays

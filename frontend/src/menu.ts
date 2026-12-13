@@ -24,6 +24,17 @@ export const markdocxMenuConfig: ModuleMenuConfig = {
         },
       ],
     },
+    {
+      title: '文档管理',
+      adminOnly: true,
+      items: [{
+        path: '/admin',
+        label: '全部文档与统计',
+        headerTitle: '文档管理 · 全部文档与统计',
+        adminOnly: true,
+        icon: 'M4 5h16v14H4zM8 15v-2m4 2V9m4 6v-4',
+      }],
+    },
   ],
 };
 

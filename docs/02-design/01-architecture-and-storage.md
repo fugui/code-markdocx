@@ -110,7 +110,7 @@
 
 `JobStore` 在内存中仅维护轻量的运行控制结构：
 - `jobLocks map[string]*sync.Mutex`：按 `job_id` 粒度加锁，保障同一任务的并发修改串行化而不阻塞其他用户；
-- `cancels map[string]context.CancelFunc`：仅登记正在执行 `runBatchVLM` 的任务取消句柄；
+- `cancels map[string]context.CancelFunc`：登记独立转换版本的取消句柄，停机时统一取消并等待退出；
 - `layoutPolishing map[string]bool`：防止同一任务并发触发多次 AI 排版优化。
 
 ### 4.2 启动自愈与优雅停机
@@ -128,7 +128,7 @@
 - 用户可调用 `POST /api/jobs/:id/extend` 将 `ExpiresAt` 重置为 `now.AddDate(0, 0, retentionDays)`（防止无限累加）。
 - `reapLoop` 默认每 `60` 分钟执行一次 `ReapExpiredOnce(time.Now())`：
   - 查询 `expires_at < now AND status != 'running'` 的过期任务列表；
-  - 逐个先删除磁盘目录 `os.RemoveAll(jobDir)`，再在数据库事务中删除 `markdocx_job_images` 与 `markdocx_jobs`。
+  - 在任务锁内复核过期条件，事务删除个人记录和图片状态，提交后清理个人目录。随后独立检查系统原件。
 
 ### 4.4 配额与并发隔离
 
@@ -150,3 +150,20 @@
 2. **前端鉴权图片与导出**：
    - 图片预览与大图灯箱封装 `useAuthBlobUrl` / `<AuthImage>` 与 `useAuthAssetUrlMap`，通过 `fetch`（经 `setupFetchInterceptor` 自动附带 `Authorization`）获取响应转为 `URL.createObjectURL`，并在切换或卸载时调用 `URL.revokeObjectURL` 释放内存。
    - `.md` 与 `.zip` 导出通过 `downloadJobExport` 发起带鉴权 `fetch` 拉取 `Blob`，解析 `Content-Disposition` 中的 UTF-8 文件名后触发浏览器下载。
+
+## 6. 全局原件与标准转换（Web）
+
+本节扩展前述个人存储模型。单个服务进程管理同一数据库和持久卷，沿用启动时将中断工作标记失败的机制。
+
+| 表 | 持久化职责 |
+| --- | --- |
+| markdocx_documents | 服务端 SHA-256 主键，原件字节数、首次及最近上传时间 |
+| markdocx_conversions | 版本 UUID，原件、指纹、引擎和模型、选项、质量状态、耗时与产物大小 |
+| markdocx_uploads | 每次受理的请求，保存用户、文件名、方式和版本关联，独立于个人历史清理 |
+| markdocx_jobs | 增加原件与版本引用，旧记录为空，个人资源和审阅功能保持兼容 |
+| markdocx_job_images | 个人图片状态与相对路径 |
+
+1. 服务端按完整字节计算哈希。转换指纹包含文件摘要、解析和图片参数、矢量工具能力、模型端点与生成参数、提示词、术语、引擎版本。仅保存指纹及非敏感元数据。升级解析器、提示词、模型别名背后的版本或依赖时更新引擎版本。
+2. 按原件加锁完成查找和任务登记，同一指纹仅允许一个运行版本。强制重转绕过已完成版本，已有同条件转换在运行时加入该版本。模型调用在锁外执行。标准状态独立演进，再同步到订阅任务，删除发起者不会取消其他人的转换。并发上限按实际转换计算，个人仍按任务计算。
+3. 原件位于 `documents/<前两位>/<sha256>.docx`。版本目录 `conversions/<uuid>/` 保存只读图片与原子写入的 `result.json.gz`，包含 Markdown、IR、图片状态、排版前快照。个人目录通过硬链接共享图片，独立保存可编辑状态。命中时校验产物，缺损时重新生成。标准结果从不从个人记录反向生成。
+4. 先准备文件，事务提交原件、版本、请求和个人记录。异步结果按 running → done / partial / failed 发布。仅 done 可命中。清理器按最后上传时间检查整份原件，在锁内复核个人引用和运行状态，再清理版本、原件与记录。个人空间按逻辑字节计费。

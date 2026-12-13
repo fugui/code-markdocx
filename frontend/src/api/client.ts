@@ -46,7 +46,7 @@ export function getExportUrl(jobId: string, opts: boolean | ExportUrlOptions = f
   return qs ? `${base}?${qs}` : base;
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+export async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(`${getApiBaseUrl()}${path}`, init);
   if (!resp.ok) {
     let msg = `请求失败 (${resp.status})`;
@@ -186,6 +186,7 @@ export interface CreateJobParams {
   skip_vlm: boolean;
   keep_unconverted_originals: boolean;
   ai_layout_polish?: boolean;
+  force_reconvert?: boolean;
 }
 
 export function createJob(params: CreateJobParams): Promise<JobDetail> {
@@ -197,6 +198,7 @@ export function createJob(params: CreateJobParams): Promise<JobDetail> {
   form.append('strip_revision_table', String(params.strip_revision_table));
   form.append('skip_vlm', String(params.skip_vlm));
   form.append('keep_unconverted_originals', String(params.keep_unconverted_originals));
+  form.append('force_reconvert', String(Boolean(params.force_reconvert)));
   form.append('ai_layout_polish', String(Boolean(params.ai_layout_polish)));
   return requestJson<JobDetail>('/jobs', {
     method: 'POST',

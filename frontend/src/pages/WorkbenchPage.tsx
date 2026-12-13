@@ -159,7 +159,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({ routePrefix }) => 
       setFilter('all');
       setActiveTab(created.images.length > 0 ? 'images' : 'markdown');
       navigate(`${routePrefix}/jobs/${created.id}`);
-      showToast('文档解析完成，已开始图表转译', 'success');
+      showToast(created.status === 'done' ? '转换完成，可开始审阅' : '文档解析完成，已开始图表转译', 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : '创建任务失败', 'error');
     } finally {
