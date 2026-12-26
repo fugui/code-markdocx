@@ -60,7 +60,9 @@ func parseStyles(data []byte) *workbookStyles {
 	return st
 }
 
-// formatValueWithStyle preserves leading zeros for pure zero-padded numeric formats (e.g. "00", "0000").
+// formatValueWithStyle preserves leading zeros for pure zero-padded numeric formats
+// (e.g. "00", "0000") as well as literal prefix/suffix or fixed-separator zero templates
+// (e.g. "\"EV-\"0000", "\"0\"0000", "0000-0000", "00_00").
 func (st *workbookStyles) formatValueWithStyle(rawVal string, styleIdx int) string {
 	if st == nil || styleIdx < 0 || styleIdx >= len(st.xfNumFmtIDs) {
 		return rawVal
@@ -73,14 +75,109 @@ func (st *workbookStyles) formatValueWithStyle(rawVal string, styleIdx int) stri
 	if code == "" || code == "@" {
 		return rawVal
 	}
-	// Strip quoted literals and section separators (take positive section).
-	pos := strings.SplitN(code, ";", 2)[0]
-	clean := strings.TrimSpace(pos)
-	if isPureZeroFormat(clean) {
-		return applyZeroPad(rawVal, len(clean))
+	pos := strings.TrimSpace(strings.SplitN(code, ";", 2)[0])
+	if isPureZeroFormat(pos) {
+		return applyZeroPad(rawVal, len(pos))
 	}
-	// Support prefix + pure zeros, e.g., "\"0\"00" or simple text prefix? Handle pure 0s with optional decimal like 0.00.
+	if formatted, ok := formatZeroTemplate(rawVal, pos); ok {
+		return formatted
+	}
 	return rawVal
+}
+
+// formatZeroTemplate handles Excel custom formats composed strictly of '0' placeholders,
+// quoted literal strings, and simple separators ('-', '_', '/', ':', ' ').
+func formatZeroTemplate(raw, tmpl string) (string, bool) {
+	type token struct {
+		isZero bool
+		lit    string
+	}
+	var tokens []token
+	zeroCount := 0
+	inQuote := false
+	for i := 0; i < len(tmpl); i++ {
+		ch := tmpl[i]
+		if ch == '"' {
+			inQuote = !inQuote
+			continue
+		}
+		if inQuote {
+			tokens = append(tokens, token{lit: string(ch)})
+			continue
+		}
+		switch ch {
+		case '0':
+			tokens = append(tokens, token{isZero: true})
+			zeroCount++
+		case '-', '_', '/', ':', ' ':
+			tokens = append(tokens, token{lit: string(ch)})
+		case '\\':
+			if i+1 < len(tmpl) {
+				i++
+				tokens = append(tokens, token{lit: string(tmpl[i])})
+			}
+		default:
+			return "", false
+		}
+	}
+	if zeroCount < 2 {
+		return "", false
+	}
+	padded := applyZeroPad(raw, zeroCount)
+	if padded == raw && !isAllDigits(strings.TrimSpace(raw)) {
+		return "", false
+	}
+	// If value is negative, keep sign prefix outside template.
+	sign := ""
+	digits := padded
+	if strings.HasPrefix(digits, "-") {
+		sign = "-"
+		digits = digits[1:]
+		if len(digits) < zeroCount {
+			digits = strings.Repeat("0", zeroCount-len(digits)) + digits
+		}
+	}
+	// If integer exceeds template width, prepend extra digits into the first '0' slot.
+	extra := 0
+	if len(digits) > zeroCount {
+		extra = len(digits) - zeroCount
+	}
+	var out strings.Builder
+	out.WriteString(sign)
+	dIdx := 0
+	firstZero := true
+	for _, tk := range tokens {
+		if tk.isZero {
+			if firstZero && extra > 0 {
+				out.WriteString(digits[dIdx : dIdx+extra])
+				dIdx += extra
+			}
+			firstZero = false
+			if dIdx < len(digits) {
+				out.WriteByte(digits[dIdx])
+				dIdx++
+			}
+		} else {
+			out.WriteString(tk.lit)
+		}
+	}
+	return out.String(), true
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if i == 0 && c == '-' && len(s) > 1 {
+			continue
+		}
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func isPureZeroFormat(code string) bool {

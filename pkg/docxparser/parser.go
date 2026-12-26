@@ -210,6 +210,23 @@ func (w *docWalker) appendItem(item rawBlockItem) {
 
 func (w *docWalker) finalizeBlocks() {
 	w.ir.Blocks = postProcessCodeBlocks(w.rawItems)
+	// Enforce strong invariant: ir.Images only retains assets actually referenced by doc.Blocks.
+	// This prevents orphan images dropped by StripTOC, StripCover, or StripRevisionTable.
+	used := make(map[string]bool)
+	for _, blk := range w.ir.Blocks {
+		if blk.Kind == BlockImage && blk.ImageID != "" {
+			used[blk.ImageID] = true
+		}
+	}
+	if len(used) != len(w.ir.Images) {
+		filtered := make([]*ImageAsset, 0, len(used))
+		for _, img := range w.ir.Images {
+			if img != nil && used[img.ID] {
+				filtered = append(filtered, img)
+			}
+		}
+		w.ir.Images = filtered
+	}
 }
 
 func (w *docWalker) lastNonEmptyText() string {
@@ -851,6 +868,7 @@ func (w *docWalker) handleTable(tbl xmlNode) {
 	w.blockCounter++
 	var rows [][]string
 	var cellGrid [][]tableCellData
+	var tableImgIDs []string
 	// Track active vertical merges by column index
 	activeVMerge := make(map[int]string)
 
@@ -904,7 +922,10 @@ func (w *docWalker) handleTable(tbl xmlNode) {
 							}
 						}
 					}
-					pm, _, _, _ := w.extractParagraphMeta(tcChild, pStyleID)
+					pm, cellImgIDs, _, _ := w.extractParagraphMeta(tcChild, pStyleID)
+					if len(cellImgIDs) > 0 {
+						tableImgIDs = append(tableImgIDs, cellImgIDs...)
+					}
 					if t := strings.TrimSpace(pm.inlineMD); t != "" {
 						cellParas = append(cellParas, t)
 					}
@@ -946,6 +967,15 @@ func (w *docWalker) handleTable(tbl xmlNode) {
 	}
 
 	if len(rows) == 0 {
+		if w.opts.StripCover && !w.seenMainHead {
+			if len(tableImgIDs) > 0 {
+				w.ir.NoiseStats.StrippedCoverBlocks++
+			}
+			return
+		}
+		for _, imgID := range tableImgIDs {
+			w.appendItem(rawBlockItem{block: Block{Kind: BlockImage, ImageID: imgID}})
+		}
 		return
 	}
 
@@ -973,6 +1003,9 @@ func (w *docWalker) handleTable(tbl xmlNode) {
 
 	if blk, ok := w.tryUnwrapCodeTable(cellGrid, maxCols); ok {
 		w.appendItem(rawBlockItem{block: blk})
+		for _, imgID := range tableImgIDs {
+			w.appendItem(rawBlockItem{block: Block{Kind: BlockImage, ImageID: imgID}})
+		}
 		return
 	}
 
@@ -982,6 +1015,9 @@ func (w *docWalker) handleTable(tbl xmlNode) {
 			TableRows: rows,
 		},
 	})
+	for _, imgID := range tableImgIDs {
+		w.appendItem(rawBlockItem{block: Block{Kind: BlockImage, ImageID: imgID}})
+	}
 }
 
 func (w *docWalker) tryUnwrapCodeTable(grid [][]tableCellData, cols int) (Block, bool) {

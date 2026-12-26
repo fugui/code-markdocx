@@ -15,6 +15,10 @@ import (
 const (
 	DefaultMaxRows = 2000
 	DefaultMaxCols = 40
+
+	MergeStyleTopLeft    = "top_left"
+	MergeStyleFill       = "fill"
+	MergeStyleFillMarked = "fill_marked"
 )
 
 // ParseOptions controls selective sheet conversion and safety bounds for .xlsx files.
@@ -23,6 +27,7 @@ type ParseOptions struct {
 	MaxRows    int      // default 2000
 	MaxCols    int      // default 40 (beyond this, render as TSV fenced block)
 	HeaderRows int      // 0 auto-detects first non-empty row; >0 merges first N rows
+	MergeStyle string   // top_left (default) | fill | fill_marked
 	ZipLimits  docxparser.ZipLimits
 }
 
@@ -32,6 +37,14 @@ func (o ParseOptions) withDefaults() ParseOptions {
 	}
 	if o.MaxCols <= 0 {
 		o.MaxCols = DefaultMaxCols
+	}
+	switch strings.ToLower(strings.TrimSpace(o.MergeStyle)) {
+	case MergeStyleFill:
+		o.MergeStyle = MergeStyleFill
+	case MergeStyleFillMarked:
+		o.MergeStyle = MergeStyleFillMarked
+	default:
+		o.MergeStyle = MergeStyleTopLeft
 	}
 	return o
 }
@@ -314,6 +327,7 @@ func parseWorksheet(name string, r io.Reader, sharedStrings []string, styles *wo
 					continue
 				}
 				inRow = true
+				cellColIdx = 0
 				rowCells = make(map[int]string)
 				if rStr := attrVal(t.Attr, "r"); rStr != "" {
 					if rn, err := strconv.Atoi(rStr); err == nil && rn > 0 {
@@ -443,7 +457,15 @@ func parseWorksheet(name string, r io.Reader, sharedStrings []string, styles *wo
 					if rIdx < rawRows[0].idx+headerLimit {
 						cells[cIdx] = val
 					} else {
-						cells[cIdx] = val + " (merged)"
+						switch opts.MergeStyle {
+						case MergeStyleFill:
+							cells[cIdx] = val
+						case MergeStyleFillMarked:
+							cells[cIdx] = val + " (merged)"
+						default:
+							// top_left: keep value only in origin cell; leave merged data sub-cells blank
+							continue
+						}
 					}
 					if cIdx+1 > maxCol {
 						maxCol = cIdx + 1

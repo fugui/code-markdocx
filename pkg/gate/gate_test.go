@@ -133,8 +133,8 @@ func TestVerifyDirSharedAssetsAndOrphan(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(assetsDir, "shared2.png"), []byte("png"), 0644)
 	_ = os.WriteFile(filepath.Join(assetsDir, "orphan.png"), []byte("png"), 0644)
 
-	_ = os.WriteFile(filepath.Join(dir, "a.md"), []byte("# A\n\n![1](assets/shared1.png)\n"), 0644)
-	_ = os.WriteFile(filepath.Join(dir, "b.md"), []byte("# B\n\n![2](assets/shared2.png)\n"), 0644)
+	_ = os.WriteFile(filepath.Join(dir, "a.md"), []byte("---\ntitle: A\nstatus: imported\n---\n\n# A\n\n![1](assets/shared1.png)\n"), 0644)
+	_ = os.WriteFile(filepath.Join(dir, "b.md"), []byte("---\ntitle: B\nstatus: imported\n---\n\n# B\n\n![2](assets/shared2.png)\n"), 0644)
 
 	rep, err := VerifyDir(dir, DefaultRuleConfig())
 	if err != nil {
@@ -151,5 +151,41 @@ func TestVerifyDirSharedAssetsAndOrphan(t *testing.T) {
 	}
 	if ExitCode(rep, false) != 0 {
 		t.Fatalf("expected exit code 0 in non-strict mode with warn only")
+	}
+}
+
+func TestVerifyDefaultRequiresFrontmatterAndEmptySectionOptIn(t *testing.T) {
+	dir := t.TempDir()
+	noFM := filepath.Join(dir, "plain.md")
+	_ = os.WriteFile(noFM, []byte("# Hello\n\n## Empty1\n\n## Trailing\n"), 0644)
+
+	// Default config MUST flag missing frontmatter (P0-2) and NOT flag empty section (P2-1).
+	rep, err := VerifyFile(noFM, DefaultRuleConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Errors) != 1 || rep.Errors[0].Rule != "V-FM-MISSING" {
+		t.Fatalf("expected V-FM-MISSING error by default, got %+v", rep.Errors)
+	}
+	if len(rep.Warnings) != 0 {
+		t.Fatalf("expected 0 warnings with default check_empty_sections=false, got %+v", rep.Warnings)
+	}
+
+	// Explicit rules.yaml can disable require_frontmatter and enable check_empty_sections (including trailing heading).
+	rulesPath := filepath.Join(dir, "rules.yaml")
+	_ = os.WriteFile(rulesPath, []byte("require_frontmatter: false\ncheck_empty_sections: true\n"), 0644)
+	cfg, err := LoadRuleConfig(rulesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep2, err := VerifyFile(noFM, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep2.Errors) != 0 {
+		t.Fatalf("expected 0 errors when require_frontmatter: false, got %+v", rep2.Errors)
+	}
+	if len(rep2.Warnings) != 2 || rep2.Warnings[0].Line != 3 || rep2.Warnings[1].Line != 5 {
+		t.Fatalf("expected empty section warnings at lines 3 and 5, got %+v", rep2.Warnings)
 	}
 }

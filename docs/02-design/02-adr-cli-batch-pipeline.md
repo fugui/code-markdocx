@@ -21,7 +21,8 @@
   1. 支持 CSV（自动兼容 UTF-8 BOM 与无 BOM，保留引号内空格与末尾空格）和 JSONL。
   2. **最小必填仅 2 列**：`input`（源文件路径，可为相对路径配合 `--source-root` 或绝对路径）与 `output_dir`（目标输出目录，可为相对路径配合 `--out-root` 或绝对路径）。
   3. 可选列：`id`、`output_file`、`action`（`convert|review|skip|defer`，默认 `convert`）、`source_root`、`title`、`layer`、`doc_type`、`target_repo`、`tags`、`options`（`k=v;` 分号分隔）、`notes`。
-  4. 缺省 `output_file` 时按源文件去扩展名 + `.md` 生成。
+  4. 缺省 `output_file` 时经 `nameutil.NormalizeFilename` 自动去版本化并拼 `.md`。
+  5. 预检存在任意 `error`（含重复目标路径）时默认返回退出码 `2` 并中止，绝不静默覆盖；`--skip-preflight-errors` 时跳过全部涉及错误的行（包括重复目标的所有冲突行）。
 - **后果**：调用方只需维护 `input,output_dir` 即可启动批处理，复杂迁移场景可逐步补充元数据列。
 
 ## ADR-003：图片资产落盘、Content-Hash 命名与共享目录并发安全

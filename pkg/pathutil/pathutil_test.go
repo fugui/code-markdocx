@@ -106,4 +106,8 @@ func TestWriteFileAtomicAndReadFileSafe(t *testing.T) {
 	if err != nil || string(got2) != "updated" {
 		t.Fatalf("overwrite failed: %v %q", err, string(got2))
 	}
+	freeBytes, err := FreeDiskBytes(dir)
+	if err != nil || freeBytes == 0 {
+		t.Fatalf("expected positive FreeDiskBytes, got %d err=%v", freeBytes, err)
+	}
 }

@@ -53,19 +53,19 @@ make build
 # 环境自检（配置 / VLM 网关连通 / soffice / 目录可写 / 样例试转）
 ./code-markdocx-server doctor --config config.yaml
 
-# 单文件转换（自动落盘 assets/、Content-Hash 命名、可选 Frontmatter 与拆分）
+# 单文件转换（注意选项须写在输入文件之前；自动落盘 assets/、Content-Hash 命名、可选 Frontmatter 与拆分）
 ./code-markdocx-server convert --config config.yaml --with-frontmatter --review-html review.html -o arch.md arch.docx
 
 # 仅提取纯文本与保留原图（不调 VLM）
 ./code-markdocx-server convert --no-vlm -o arch.md arch.docx
 
-# 清单驱动批量转换（支持断点续跑、本地 VLM 缓存、审阅汇总页与 verify 门禁）
+# 清单驱动批量转换（默认预检存在 error 即返回退出码 2 中止，支持断点续跑与 verify 门禁）
 ./code-markdocx-server batch --manifest manifest.csv --source-root /src --out-root /out \
   --config config.yaml --with-frontmatter --with-verify --with-review
 
-# 单独注入 Frontmatter / 执行门禁校验 / 文件名去版本化
+# 单独注入 Frontmatter / 执行门禁校验（默认要求存在 YAML Frontmatter）/ 文件名去版本化
 ./code-markdocx-server frontmatter --in /out --template fm-template.yaml
-./code-markdocx-server verify --path /out --rules rules.yaml --report verify-report.json
+./code-markdocx-server verify --config config.yaml --path /out --report verify-report.json
 ./code-markdocx-server normalize-name "XY MC V100R001C00 设计说明书_V2.0.docx"
 ```
 

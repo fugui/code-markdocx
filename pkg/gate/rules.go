@@ -32,8 +32,10 @@ type RuleConfig struct {
 	RequiredFrontmatter    []string        `yaml:"required_frontmatter"`
 	AllowedStatuses        []string        `yaml:"allowed_statuses"`
 	FailOnRedactedCritical bool            `yaml:"fail_on_redacted_critical"`
-	RequireFrontmatter     bool            `yaml:"require_frontmatter"`
+	RequireFrontmatter     *bool           `yaml:"require_frontmatter"`
+	CheckEmptySections     *bool           `yaml:"check_empty_sections"`
 	MaxBytes               int64           `yaml:"max_bytes"`
+	MaxBytesExplicit       bool            `yaml:"-"`
 	MaxHTMLTableLineBytes  int             `yaml:"max_html_table_line_bytes"`
 	LowConfidenceRatioWarn float64         `yaml:"low_confidence_ratio_warn"`
 	VersionRules           []nameutil.Rule `yaml:"version_rules,omitempty"`
@@ -43,6 +45,24 @@ type RuleConfig struct {
 	compiledAllowlist []*regexp.Regexp
 	binaryExtSet      map[string]bool
 	allowedStatusSet  map[string]bool
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+// IsRequireFrontmatter reports whether missing YAML frontmatter triggers V-FM-MISSING (default true).
+func (c *RuleConfig) IsRequireFrontmatter() bool {
+	if c == nil || c.RequireFrontmatter == nil {
+		return true
+	}
+	return *c.RequireFrontmatter
+}
+
+// IsCheckEmptySections reports whether empty heading section warnings are enabled (default false).
+func (c *RuleConfig) IsCheckEmptySections() bool {
+	if c == nil || c.CheckEmptySections == nil {
+		return false
+	}
+	return *c.CheckEmptySections
 }
 
 type compiledRule struct {
@@ -59,7 +79,8 @@ func DefaultRuleConfig() *RuleConfig {
 		},
 		RequiredFrontmatter:    []string{"title", "status"},
 		AllowedStatuses:        []string{"draft", "imported", "active"},
-		RequireFrontmatter:     false,
+		RequireFrontmatter:     boolPtr(true),
+		CheckEmptySections:     boolPtr(false),
 		FailOnRedactedCritical: false,
 		MaxBytes:               524288,
 		MaxHTMLTableLineBytes:  4096,
@@ -142,14 +163,18 @@ func LoadRuleConfig(path string) (*RuleConfig, error) {
 	if len(user.AllowedStatuses) > 0 {
 		cfg.AllowedStatuses = user.AllowedStatuses
 	}
-	if user.RequireFrontmatter {
-		cfg.RequireFrontmatter = true
+	if user.RequireFrontmatter != nil {
+		cfg.RequireFrontmatter = boolPtr(*user.RequireFrontmatter)
+	}
+	if user.CheckEmptySections != nil {
+		cfg.CheckEmptySections = boolPtr(*user.CheckEmptySections)
 	}
 	if user.FailOnRedactedCritical {
 		cfg.FailOnRedactedCritical = true
 	}
 	if user.MaxBytes > 0 {
 		cfg.MaxBytes = user.MaxBytes
+		cfg.MaxBytesExplicit = true
 	}
 	if user.MaxHTMLTableLineBytes > 0 {
 		cfg.MaxHTMLTableLineBytes = user.MaxHTMLTableLineBytes

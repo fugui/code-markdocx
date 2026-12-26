@@ -37,6 +37,7 @@ func RunConvert(args []string) int {
 	fmTplPath := fs.String("fm-template", "", "可选 Frontmatter 模板 YAML 路径")
 	sheets := fs.String("sheets", "", "转换 .xlsx 时指定工作表（逗号分隔，或 all）")
 	headerRows := fs.Int("header-rows", 0, "转换 .xlsx 时表头行数（0 自动探测）")
+	mergeStyle := fs.String("merge-style", "", "转换 .xlsx 时合并单元格策略: top_left | fill | fill_marked")
 
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -44,6 +45,10 @@ func RunConvert(args []string) int {
 	if fs.NArg() < 1 {
 		fmt.Fprintln(os.Stderr, "用法: code-markdocx-server convert [选项] <input.docx|.xlsx|.doc|.xls>")
 		fs.PrintDefaults()
+		return 2
+	}
+	if fs.NArg() > 1 {
+		printErr("参数错误: 检测到多余位置参数 %v（注意：所有选项 flag 必须写在输入文件之前，例如 convert -o out.md input.docx）", fs.Args()[1:])
 		return 2
 	}
 
@@ -72,6 +77,9 @@ func RunConvert(args []string) int {
 	if err != nil {
 		printErr("加载规则失败: %v", err)
 		return 2
+	}
+	if !rules.MaxBytesExplicit && cfg.Convert.RefDocMaxBytes > 0 {
+		rules.MaxBytes = cfg.Convert.RefDocMaxBytes
 	}
 
 	tplPath := *fmTplPath
@@ -130,6 +138,11 @@ func RunConvert(args []string) int {
 		}
 	}
 
+	effMergeStyle := cfg.XLSX.MergeStyle
+	if flagVisited(fs, "merge-style") && strings.TrimSpace(*mergeStyle) != "" {
+		effMergeStyle = strings.ToLower(strings.TrimSpace(*mergeStyle))
+	}
+
 	res, err := batch.ConvertSingle(context.Background(), batch.SingleConvertOptions{
 		InputPath:          inputPath,
 		OutputPath:         targetMD,
@@ -162,6 +175,7 @@ func RunConvert(args []string) int {
 		XLSXMaxRows:        cfg.XLSX.MaxRows,
 		XLSXMaxCols:        cfg.XLSX.MaxCols,
 		XLSXHeaderRows:     *headerRows,
+		XLSXMergeStyle:     effMergeStyle,
 		ZipLimits:          zipLimitsFromConfig(cfg),
 		VersionRules:       rules.VersionRules,
 	})

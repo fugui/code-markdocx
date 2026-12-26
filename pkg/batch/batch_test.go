@@ -202,15 +202,16 @@ func TestBatchEndToEndResumeIdempotencyAndVLMFaultFallback(t *testing.T) {
 	}
 
 	opts := BatchOptions{
-		SourceRoot:   srcDir,
-		OutRoot:      outDir,
-		Workers:      2,
-		StateFile:    stateFile,
-		ReportCSV:    reportCSV,
-		ReviewDir:    reviewDir,
-		WithVerify:   true,
-		VerifyReport: verifyJSON,
-		XLSXEnabled:  true,
+		SourceRoot:          srcDir,
+		OutRoot:             outDir,
+		Workers:             2,
+		SkipPreflightErrors: true,
+		StateFile:           stateFile,
+		ReportCSV:           reportCSV,
+		ReviewDir:           reviewDir,
+		WithVerify:          true,
+		VerifyReport:        verifyJSON,
+		XLSXEnabled:         true,
 		Defaults: SingleConvertOptions{
 			AssetNaming:     imgprep.NamingHash,
 			KeepPolicy:      mdpolish.KeepPolicyAuto,
@@ -262,5 +263,132 @@ func TestBatchEndToEndResumeIdempotencyAndVLMFaultFallback(t *testing.T) {
 	var vr gate.Report
 	if err := json.Unmarshal(rawJSON, &vr); err != nil {
 		t.Fatalf("invalid verify-report.json: %v", err)
+	}
+}
+
+func TestBatchPreflightBlocksDuplicateTargetsAndNormalizesOutputFile(t *testing.T) {
+	srcDir := t.TempDir()
+	outDir := t.TempDir()
+	png := makeTestPNG(t)
+	a := filepath.Join(srcDir, "XY_MC_V100R001C00_SSDS_V2.0.docx")
+	b := filepath.Join(srcDir, "XY_MC_V2.0.docx")
+	_ = os.WriteFile(a, buildMinimalDocx(t, "A", png), 0644)
+	_ = os.WriteFile(b, buildMinimalDocx(t, "B", png), 0644)
+
+	// Duplicate target must block batch and write NOTHING
+	dupRows := []ManifestRow{
+		{ID: "1", Input: "XY_MC_V100R001C00_SSDS_V2.0.docx", OutputDir: "dup", OutputFile: "same.md", Action: ActionConvert},
+		{ID: "2", Input: "XY_MC_V2.0.docx", OutputDir: "dup", OutputFile: "same.md", Action: ActionConvert},
+	}
+	pfReport := filepath.Join(outDir, "preflight.json")
+	_, err := RunBatch(context.Background(), dupRows, BatchOptions{
+		SourceRoot:      srcDir,
+		OutRoot:         outDir,
+		PreflightReport: pfReport,
+		ReportCSV:       filepath.Join(outDir, "dup-report.csv"),
+	})
+	if err == nil {
+		t.Fatalf("expected PreflightError for duplicate target")
+	}
+	if _, statErr := os.Stat(filepath.Join(outDir, "dup", "same.md")); !os.IsNotExist(statErr) {
+		t.Fatalf("duplicate target must not write output file")
+	}
+	if _, statErr := os.Stat(pfReport); statErr != nil {
+		t.Fatalf("expected preflight report written: %v", statErr)
+	}
+
+	// Omitted output_file strips versions automatically -> zero V-VERSION-RESIDUAL warning
+	cleanRows := []ManifestRow{
+		{ID: "10", Input: "XY_MC_V100R001C00_SSDS_V2.0.docx", OutputDir: "norm", Action: ActionConvert},
+	}
+	res, err := RunBatch(context.Background(), cleanRows, BatchOptions{
+		SourceRoot: srcDir,
+		OutRoot:    outDir,
+		WithVerify: true,
+		Defaults: SingleConvertOptions{
+			NoVLM:           true,
+			AssetNaming:     imgprep.NamingHash,
+			KeepPolicy:      mdpolish.KeepPolicyAuto,
+			WithFrontmatter: true,
+			FMTemplate:      frontmatter.DefaultTemplate(),
+			Rules:           gate.DefaultRuleConfig(),
+			ConvertedAt:     "2026-12-26",
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunBatch clean normalized failed: %v", err)
+	}
+	expectedPath := filepath.Join(outDir, "norm", "XY_MC_SSDS.md")
+	if _, err := os.Stat(expectedPath); err != nil {
+		t.Fatalf("expected normalized output %s: %v (got %s)", expectedPath, err, res.Rows[0].Output)
+	}
+	if res.VerifyReport.Summary.Errors != 0 || res.VerifyReport.Summary.Warnings != 0 {
+		t.Fatalf("expected 0 verify errors & warnings on normalized output, got %+v", res.VerifyReport)
+	}
+}
+
+func TestResolveDocumentTitleAvoidsGenericHeadings(t *testing.T) {
+	if got := resolveDocumentTitle("", "简介", "XY SW SSCF软件架构设计说明书(SSDS)"); got != "XY SW SSCF软件架构设计说明书(SSDS)" {
+		t.Fatalf("expected filename fallback for 简介, got %q", got)
+	}
+	if got := resolveDocumentTitle("", "1. 概述", "MC子系统架构设计"); got != "MC子系统架构设计" {
+		t.Fatalf("expected filename fallback for 1. 概述, got %q", got)
+	}
+	if got := resolveDocumentTitle("", "登录认证架构", "doc1"); got != "登录认证架构" {
+		t.Fatalf("expected specific H1 preserved, got %q", got)
+	}
+	if got := resolveDocumentTitle("显式标题", "登录认证架构", "doc1"); got != "显式标题" {
+		t.Fatalf("expected explicit override to win, got %q", got)
+	}
+}
+
+func TestConvertSingleTableImageNoOrphanAsset(t *testing.T) {
+	dir := t.TempDir()
+	pngData := makeTestPNG(t)
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	entries := map[string]string{
+		"word/styles.xml":              `<?xml version="1.0" encoding="UTF-8"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style></w:styles>`,
+		"word/_rels/document.xml.rels": `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/cell.png"/></Relationships>`,
+		"word/document.xml":            `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>简介</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>架构图</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:drawing><a:blip r:embed="r1"/></w:drawing></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>`,
+	}
+	for k, v := range entries {
+		w, _ := zw.Create(k)
+		_, _ = w.Write([]byte(v))
+	}
+	iw, _ := zw.Create("word/media/cell.png")
+	_, _ = iw.Write(pngData)
+	_ = zw.Close()
+
+	inDoc := filepath.Join(dir, "XY架构说明书_V2.0.docx")
+	outDir := filepath.Join(dir, "out")
+	outMD := filepath.Join(outDir, "arch.md")
+	_ = os.WriteFile(inDoc, buf.Bytes(), 0644)
+
+	res, err := ConvertSingle(context.Background(), SingleConvertOptions{
+		InputPath:       inDoc,
+		OutputPath:      outMD,
+		NoVLM:           true,
+		AssetNaming:     imgprep.NamingHash,
+		KeepPolicy:      mdpolish.KeepPolicyAuto,
+		WithFrontmatter: true,
+		FMTemplate:      frontmatter.DefaultTemplate(),
+		ConvertedAt:     "2026-12-26",
+	})
+	if err != nil {
+		t.Fatalf("ConvertSingle failed: %v", err)
+	}
+	mdBytes, _ := os.ReadFile(outMD)
+	fields, _, _, _ := frontmatter.Parse(string(mdBytes))
+	if fields["title"] != "XY架构说明书" {
+		t.Fatalf("expected title fallback to clean filename, got %v", fields["title"])
+	}
+	refs := mdpolish.ReferencedAssets(string(mdBytes))
+	if len(refs) != 1 || len(res.KeptAssetFilenames) != 1 || refs[0] != res.KeptAssetFilenames[0] {
+		t.Fatalf("expected referenced assets == kept assets, refs=%v kept=%v", refs, res.KeptAssetFilenames)
+	}
+	rep, err := gate.VerifyDir(outDir, gate.DefaultRuleConfig())
+	if err != nil || rep.Summary.Errors != 0 || rep.Summary.Warnings != 0 {
+		t.Fatalf("expected clean verify with zero orphans, got %+v err=%v", rep, err)
 	}
 }

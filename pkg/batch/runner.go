@@ -6,10 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/csv"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,6 +69,7 @@ type SingleConvertOptions struct {
 	XLSXMaxRows        int
 	XLSXMaxCols        int
 	XLSXHeaderRows     int
+	XLSXMergeStyle     string // top_left (default) | fill | fill_marked
 	ZipLimits          docxparser.ZipLimits
 	VersionRules       []nameutil.Rule
 }
@@ -175,6 +178,7 @@ func ConvertSingle(ctx context.Context, opts SingleConvertOptions) (*SingleConve
 			MaxRows:    opts.XLSXMaxRows,
 			MaxCols:    opts.XLSXMaxCols,
 			HeaderRows: opts.XLSXHeaderRows,
+			MergeStyle: opts.XLSXMergeStyle,
 			ZipLimits:  opts.ZipLimits,
 		})
 		if err != nil {
@@ -338,13 +342,17 @@ func ConvertSingle(ctx context.Context, opts SingleConvertOptions) (*SingleConve
 		// Apply keep policy (noVLM + auto behaves like all, excluding pre-skipped icons and unsupported vectors).
 		mdpolish.ApplyKeepPolicy(orderedStates, opts.KeepPolicy, !vlmActive)
 
-		// Assemble Markdown and persist all kept original assets atomically.
+		// Assemble Markdown and persist ONLY assets actually referenced by the assembled Markdown.
 		md = mdpolish.Assemble(doc, states)
+		refSet := make(map[string]bool)
+		for _, r := range mdpolish.ReferencedAssets(md) {
+			refSet[r] = true
+		}
 		mdDir := filepath.Dir(opts.OutputPath)
 		assetsDir := filepath.Join(mdDir, "assets")
 		keptSet := make(map[string][]byte)
 		for _, st := range orderedStates {
-			if st.KeepOriginal && st.AssetFilename != "" {
+			if st.KeepOriginal && st.AssetFilename != "" && refSet[st.AssetFilename] {
 				if p := prepByID[st.ImageID]; p != nil && len(p.PreparedData) > 0 {
 					keptSet[st.AssetFilename] = p.PreparedData
 				}
@@ -362,7 +370,7 @@ func ConvertSingle(ctx context.Context, opts SingleConvertOptions) (*SingleConve
 		res.ImagesTotal = res.Preflight.ImageStats.Total
 		res.ImagesDone = res.Preflight.ImageStats.Done
 		res.ImagesFailed = res.Preflight.ImageStats.Failed
-		res.ImagesKeptOrig = res.Preflight.ImageStats.KeptOriginal
+		res.ImagesKeptOrig = len(res.KeptAssetFilenames)
 		res.MermaidBlocks = res.Preflight.MermaidBlockCount
 		res.States = orderedStates
 		res.PreparedByID = prepByID
@@ -374,13 +382,7 @@ func ConvertSingle(ctx context.Context, opts SingleConvertOptions) (*SingleConve
 		res.AuditRecords = audit
 	}
 
-	baseTitle := opts.TitleOverride
-	if baseTitle == "" {
-		baseTitle = frontmatter.ExtractFirstH1(md)
-	}
-	if baseTitle == "" {
-		baseTitle = normRes.BaseClean
-	}
+	baseTitle := resolveDocumentTitle(opts.TitleOverride, frontmatter.ExtractFirstH1(md), normRes.BaseClean)
 
 	if opts.WithFrontmatter {
 		fmVars := frontmatter.Vars{
@@ -501,27 +503,81 @@ func hashFileSafe(p string) (shaHex string, size int64, err error) {
 	return hex.EncodeToString(h.Sum(nil)), info.Size(), nil
 }
 
+// PreflightError is returned by RunBatch when blocking preflight errors occur
+// and SkipPreflightErrors is false.
+type PreflightError struct {
+	Issues []PreflightIssue
+}
+
+func (e *PreflightError) Error() string {
+	errCount := 0
+	for _, iss := range e.Issues {
+		if iss.Severity == "error" {
+			errCount++
+		}
+	}
+	return fmt.Sprintf("清单预检失败: 发现 %d 个 error 级问题，已中止批处理（未写入任何目标文档）", errCount)
+}
+
+var (
+	sectionPrefixRe = regexp.MustCompile(`^(?:第[一二三四五六七八九十百\d]+[章节条款]\s*|[Cc]hapter\s+\d+[\s.:：-]*|\d+(?:\.\d+)*[\s.、:：-]*|[一二三四五六七八九十]+[、.．\s]+)`)
+	genericTitles   = map[string]bool{
+		"简介": true, "概述": true, "引言": true, "背景": true, "前言": true,
+		"总则": true, "目的": true, "范围": true, "目录": true, "文档说明": true,
+		"版本说明": true, "编写目的": true, "文档概述": true, "修订历史": true, "修订记录": true,
+		"overview": true, "introduction": true, "preface": true, "abstract": true,
+		"background": true, "purpose": true, "scope": true, "toc": true,
+	}
+)
+
+func isGenericSectionTitle(h1 string) bool {
+	s := strings.TrimSpace(h1)
+	if s == "" {
+		return true
+	}
+	s = strings.TrimSpace(sectionPrefixRe.ReplaceAllString(s, ""))
+	if s == "" {
+		return true
+	}
+	return genericTitles[strings.ToLower(s)]
+}
+
+func resolveDocumentTitle(override, firstH1, cleanFilename string) string {
+	if s := strings.TrimSpace(override); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(firstH1); s != "" && !isGenericSectionTitle(s) {
+		return s
+	}
+	if s := strings.TrimSpace(cleanFilename); s != "" {
+		return s
+	}
+	return strings.TrimSpace(firstH1)
+}
+
 // BatchOptions configures a manifest-driven batch run.
 type BatchOptions struct {
-	SourceRoot      string
-	OutRoot         string
-	Workers         int
-	IncludeReview   bool
-	Force           bool
-	FailFast        bool
-	StateFile       string
-	ReportCSV       string
-	AuditCSV        string
-	ReviewDir       string
-	WithVerify      bool
-	VerifyReport    string
-	FailOnVerify    bool
-	StrictVerify    bool
-	SofficeResolved string
-	Defaults        SingleConvertOptions
-	XLSXEnabled     bool
-	VersionRules    []nameutil.Rule
-	ProgressFn      func(done, total int, row ReportRow)
+	SourceRoot          string
+	OutRoot             string
+	Workers             int
+	IncludeReview       bool
+	Force               bool
+	FailFast            bool
+	SkipPreflightErrors bool
+	PreflightReport     string
+	StateFile           string
+	ReportCSV           string
+	AuditCSV            string
+	ReviewDir           string
+	WithVerify          bool
+	VerifyReport        string
+	FailOnVerify        bool
+	StrictVerify        bool
+	SofficeResolved     string
+	Defaults            SingleConvertOptions
+	XLSXEnabled         bool
+	VersionRules        []nameutil.Rule
+	ProgressFn          func(done, total int, row ReportRow)
 }
 
 // ReportRow records one row in batch-report.csv.
@@ -568,6 +624,41 @@ func RunBatch(ctx context.Context, rows []ManifestRow, opts BatchOptions) (*Batc
 		Rows:            make([]ReportRow, len(rows)),
 	}
 
+	if opts.PreflightReport != "" {
+		if raw, merr := json.MarshalIndent(preflightIssues, "", "  "); merr == nil {
+			_ = pathutil.WriteFileAtomic(opts.PreflightReport, raw, 0644)
+		}
+	}
+
+	preflightErrMsgs := make(map[string][]string)
+	hasPreflightErr := false
+	for _, iss := range preflightIssues {
+		if iss.Severity == "error" {
+			hasPreflightErr = true
+			preflightErrMsgs[iss.RowID] = append(preflightErrMsgs[iss.RowID], iss.Message)
+		}
+	}
+
+	if hasPreflightErr && !opts.SkipPreflightErrors {
+		for i, row := range rows {
+			rr := ReportRow{ID: row.ID, Input: row.Input, Notes: row.Notes}
+			if msgs := preflightErrMsgs[row.ID]; len(msgs) > 0 {
+				rr.Status = StateFailed
+				rr.Error = "preflight: " + strings.Join(msgs, " | ")
+				res.FailedCount++
+			} else {
+				rr.Status = StateSkipped
+				rr.Error = "预检阶段存在其他行 error，已整体中止"
+				res.SkippedCount++
+			}
+			res.Rows[i] = rr
+		}
+		if opts.ReportCSV != "" {
+			_ = WriteBatchReportCSV(opts.ReportCSV, res.Rows)
+		}
+		return res, &PreflightError{Issues: preflightIssues}
+	}
+
 	stateStore, err := OpenStateStore(opts.StateFile)
 	if err != nil {
 		return nil, fmt.Errorf("open state file %s: %w", opts.StateFile, err)
@@ -583,13 +674,34 @@ func RunBatch(ctx context.Context, rows []ManifestRow, opts BatchOptions) (*Batc
 	jobs := make(chan workItem, len(rows))
 	var wg sync.WaitGroup
 	var auditMu sync.Mutex
+	var imgStatsMu sync.Mutex
+	imgStatsByOutput := make(map[string]mdpolish.ImageStats)
 	var doneCounter atomic.Int32
 	total := int32(len(rows))
 
 	worker := func() {
 		defer wg.Done()
 		for item := range jobs {
-			rr := processManifestRow(runCtx, item.row, opts, stateStore, &auditMu, &res.AuditRecords)
+			if msgs := preflightErrMsgs[item.row.ID]; len(msgs) > 0 {
+				rr := ReportRow{
+					ID:     item.row.ID,
+					Input:  item.row.Input,
+					Notes:  item.row.Notes,
+					Status: StateFailed,
+					Error:  "preflight: " + strings.Join(msgs, " | "),
+				}
+				res.Rows[item.idx] = rr
+				if opts.ProgressFn != nil {
+					opts.ProgressFn(int(doneCounter.Add(1)), int(total), rr)
+				}
+				continue
+			}
+			rr, stats := processManifestRow(runCtx, item.row, opts, stateStore, &auditMu, &res.AuditRecords)
+			if stats != nil && rr.Output != "" {
+				imgStatsMu.Lock()
+				imgStatsByOutput[pathutil.NormalizeSlash(rr.Output)] = *stats
+				imgStatsMu.Unlock()
+			}
 			res.Rows[item.idx] = rr
 			if opts.ProgressFn != nil {
 				opts.ProgressFn(int(doneCounter.Add(1)), int(total), rr)
@@ -649,7 +761,19 @@ func RunBatch(ctx context.Context, rows []ManifestRow, opts BatchOptions) (*Batc
 			if err != nil {
 				continue
 			}
-			verifyMap[pathutil.NormalizeSlash(rr.Output)] = fr
+			normOut := pathutil.NormalizeSlash(rr.Output)
+			if opts.Defaults.Rules != nil && opts.Defaults.Rules.LowConfidenceRatioWarn > 0 {
+				if st, ok := imgStatsByOutput[normOut]; ok && st.Total > 0 {
+					ratio := float64(st.LowConfidence) / float64(st.Total)
+					if ratio > opts.Defaults.Rules.LowConfidenceRatioWarn {
+						fr.Warnings = append(fr.Warnings, gate.Finding{
+							Rule:    "V-LOW-CONFIDENCE-RATIO",
+							Message: fmt.Sprintf("低置信度图片占比 %.1f%% 超过阈值 %.1f%% (%d/%d)", ratio*100, opts.Defaults.Rules.LowConfidenceRatioWarn*100, st.LowConfidence, st.Total),
+						})
+					}
+				}
+			}
+			verifyMap[normOut] = fr
 			vRep.Files = append(vRep.Files, fr)
 			dirSet[filepath.Dir(rr.Output)] = true
 		}
@@ -721,7 +845,7 @@ func processManifestRow(
 	stateStore *StateStore,
 	auditMu *sync.Mutex,
 	auditAll *[]gate.AuditRecord,
-) ReportRow {
+) (ReportRow, *mdpolish.ImageStats) {
 	start := time.Now()
 	rr := ReportRow{
 		ID:    row.ID,
@@ -732,20 +856,20 @@ func processManifestRow(
 	if row.Action == ActionSkip || row.Action == ActionDefer {
 		rr.Status = StateSkipped
 		rr.Error = fmt.Sprintf("action=%s", row.Action)
-		return rr
+		return rr, nil
 	}
 	if row.Action == ActionReview && !opts.IncludeReview {
 		rr.Status = StateSkipped
 		rr.Error = "action=review（未开启 --include-review）"
-		return rr
+		return rr, nil
 	}
 
-	srcPath, dstPath, err := ResolvePaths(row, opts.SourceRoot, opts.OutRoot)
+	srcPath, dstPath, err := ResolvePathsWithRules(row, opts.SourceRoot, opts.OutRoot, opts.VersionRules)
 	if err != nil {
 		rr.Status = StateFailed
 		rr.Error = err.Error()
 		_ = stateStore.Set(RowState{ID: row.ID, Status: StateFailed, Error: err.Error(), Attempts: 1})
-		return rr
+		return rr, nil
 	}
 	rr.Output = dstPath
 
@@ -754,14 +878,14 @@ func processManifestRow(
 		rr.Status = StateFailed
 		rr.Error = err.Error()
 		_ = stateStore.Set(RowState{ID: row.ID, Status: StateFailed, Output: dstPath, Error: err.Error(), Attempts: 1})
-		return rr
+		return rr, nil
 	}
 	if srcSize == 0 {
 		msg := "源文件为 0 字节占位文件"
 		rr.Status = StateFailed
 		rr.Error = msg
 		_ = stateStore.Set(RowState{ID: row.ID, Status: StateFailed, Output: dstPath, Error: msg, Attempts: 1})
-		return rr
+		return rr, nil
 	}
 
 	prev, hasPrev := stateStore.Get(row.ID)
@@ -770,14 +894,14 @@ func processManifestRow(
 			rr.Status = StateSkipped
 			rr.Error = "断点续跑跳过（源 SHA 未变且产物存在）"
 			rr.DurationMS = time.Since(start).Milliseconds()
-			return rr
+			return rr, nil
 		}
 	}
 
 	if err := ctx.Err(); err != nil {
 		rr.Status = StateFailed
 		rr.Error = "任务已取消"
-		return rr
+		return rr, nil
 	}
 
 	convOpts := opts.Defaults
@@ -803,7 +927,7 @@ func processManifestRow(
 		rr.Status = StateFailed
 		rr.Error = err.Error()
 		_ = stateStore.Set(RowState{ID: row.ID, Status: StateFailed, Output: dstPath, Error: err.Error(), Attempts: prev.Attempts + 1, SourceSHA256: srcSHA})
-		return rr
+		return rr, nil
 	}
 
 	sRes, err := ConvertSingle(ctx, convOpts)
@@ -819,7 +943,7 @@ func processManifestRow(
 			Attempts:     prev.Attempts + 1,
 			SourceSHA256: srcSHA,
 		})
-		return rr
+		return rr, nil
 	}
 
 	if len(sRes.AuditRecords) > 0 {
@@ -846,7 +970,8 @@ func processManifestRow(
 		SourceSHA256: srcSHA,
 		ConvertedAt:  convOpts.ConvertedAt,
 	})
-	return rr
+	statsCopy := sRes.Preflight.ImageStats
+	return rr, &statsCopy
 }
 
 func applyRowOptions(opts *SingleConvertOptions, m map[string]string) error {
@@ -905,6 +1030,8 @@ func applyRowOptions(opts *SingleConvertOptions, m map[string]string) error {
 			if n, err := strconv.Atoi(v); err == nil && n > 0 {
 				opts.XLSXMaxCols = n
 			}
+		case "merge_style":
+			opts.XLSXMergeStyle = strings.ToLower(strings.TrimSpace(v))
 		case "split_dir":
 			opts.SplitDir = v
 		}

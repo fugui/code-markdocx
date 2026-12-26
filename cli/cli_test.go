@@ -83,11 +83,30 @@ func TestCLISubcommandsEndToEnd(t *testing.T) {
 		t.Fatalf("expected verify exit code 1 on secret, got %d", code)
 	}
 
-	// 5. verify warn + --strict -> exit code 3
+	// 5. verify warn + --strict -> exit code 3 (with valid frontmatter)
 	warnMD := filepath.Join(dir, "warn.md")
-	_ = os.WriteFile(warnMD, []byte("# Warn\n\nTODO fix me\n"), 0644)
+	_ = os.WriteFile(warnMD, []byte("---\ntitle: Warn\nstatus: imported\n---\n\n# Warn\n\nTODO fix me\n"), 0644)
 	if code := RunVerify([]string{"--path", warnMD, "--strict"}); code != 3 {
 		t.Fatalf("expected verify exit code 3 in strict warn mode, got %d", code)
+	}
+
+	// 5b. verify default config rejects missing frontmatter -> exit code 1
+	noFMMD := filepath.Join(dir, "nofm.md")
+	_ = os.WriteFile(noFMMD, []byte("# No Frontmatter\n"), 0644)
+	if code := RunVerify([]string{"--path", noFMMD}); code != 1 {
+		t.Fatalf("expected verify exit code 1 for missing frontmatter, got %d", code)
+	}
+
+	// 5c. verify --config reads verify.fail_on: warn
+	warnCfgPath := filepath.Join(dir, "warn-config.yaml")
+	_ = os.WriteFile(warnCfgPath, []byte("verify:\n  fail_on: warn\n"), 0644)
+	if code := RunVerify([]string{"--config", warnCfgPath, "--path", warnMD}); code != 3 {
+		t.Fatalf("expected verify --config fail_on:warn exit code 3, got %d", code)
+	}
+
+	// 5d. convert rejects trailing flags after positional input -> exit code 2
+	if code := RunConvert([]string{inDoc, "-o", filepath.Join(dir, "wrong.md")}); code != 2 {
+		t.Fatalf("expected convert exit code 2 for trailing flag after input, got %d", code)
 	}
 
 	// 6. frontmatter standalone command
@@ -118,5 +137,19 @@ func TestCLISubcommandsEndToEnd(t *testing.T) {
 		"--verify-report", filepath.Join(dir, "batch-verify.json"),
 	}); code != 0 {
 		t.Fatalf("batch command failed with code %d", code)
+	}
+
+	// 9. batch duplicate target fails preflight with exit code 2
+	dupManifest := filepath.Join(dir, "dup-manifest.csv")
+	_ = os.WriteFile(dupManifest, []byte(
+		"input,output_dir,output_file\n"+
+			inDoc+","+filepath.Join(dir, "dup-out")+",same.md\n"+
+			inDoc+","+filepath.Join(dir, "dup-out")+",same.md\n"), 0644)
+	if code := RunBatch([]string{
+		"--manifest", dupManifest,
+		"--no-vlm",
+		"--preflight-report", filepath.Join(dir, "pf.json"),
+	}); code != 2 {
+		t.Fatalf("expected batch exit code 2 for preflight duplicate target, got %d", code)
 	}
 }

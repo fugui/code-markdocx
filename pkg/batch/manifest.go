@@ -311,8 +311,15 @@ func ParseOptionsString(raw string) map[string]string {
 	return out
 }
 
-// ResolvePaths computes the absolute source file path and target Markdown file path for a row.
+// ResolvePaths computes the absolute source file path and target Markdown file path for a row
+// using default version normalization rules when output_file is omitted.
 func ResolvePaths(row ManifestRow, defaultSourceRoot, defaultOutRoot string) (srcPath, dstMDPath string, err error) {
+	return ResolvePathsWithRules(row, defaultSourceRoot, defaultOutRoot, nil)
+}
+
+// ResolvePathsWithRules behaves like ResolvePaths but normalizes omitted output_file names
+// using the supplied version stripping rules (falling back to nameutil.DefaultRules).
+func ResolvePathsWithRules(row ManifestRow, defaultSourceRoot, defaultOutRoot string, versionRules []nameutil.Rule) (srcPath, dstMDPath string, err error) {
 	if strings.TrimSpace(row.Input) == "" {
 		return "", "", fmt.Errorf("input path is empty")
 	}
@@ -351,13 +358,17 @@ func ResolvePaths(row ManifestRow, defaultSourceRoot, defaultOutRoot string) (sr
 		}
 	}
 
-	// Output filename resolution
+	// Output filename resolution (default strips version tokens to satisfy repo naming policy).
 	outFile := row.OutputFile
 	if outFile == "" {
 		normIn := pathutil.NormalizeSlash(row.Input)
 		base := filepath.Base(normIn)
-		ext := filepath.Ext(base)
-		stem := strings.TrimSpace(strings.TrimSuffix(base, ext))
+		norm := nameutil.NormalizeFilename(base, versionRules)
+		stem := strings.TrimSpace(norm.BaseClean)
+		if stem == "" {
+			ext := filepath.Ext(base)
+			stem = strings.TrimSpace(strings.TrimSuffix(base, ext))
+		}
 		if stem == "" {
 			stem = "document-" + row.ID
 		}
@@ -385,9 +396,11 @@ func isAbsAny(p string) bool {
 }
 
 // PreflightManifest validates all rows prior to executing conversions.
+// Duplicate target paths mark ALL conflicting rows as errors so none overwrite each other.
 func PreflightManifest(rows []ManifestRow, opts BatchOptions) []PreflightIssue {
 	var issues []PreflightIssue
-	seenTargets := make(map[string]string)
+	targetOwners := make(map[string][]string)
+	targetPaths := make(map[string]string)
 	seenIDs := make(map[string]bool)
 
 	for _, row := range rows {
@@ -417,22 +430,15 @@ func PreflightManifest(rows []ManifestRow, opts BatchOptions) []PreflightIssue {
 			continue
 		}
 
-		srcPath, dstPath, err := ResolvePaths(row, opts.SourceRoot, opts.OutRoot)
+		srcPath, dstPath, err := ResolvePathsWithRules(row, opts.SourceRoot, opts.OutRoot, opts.VersionRules)
 		if err != nil {
 			issues = append(issues, PreflightIssue{RowID: row.ID, Severity: "error", Message: err.Error()})
 			continue
 		}
 
 		normDst := strings.ToLower(pathutil.NormalizeSlash(filepath.Clean(dstPath)))
-		if prevID, dup := seenTargets[normDst]; dup {
-			issues = append(issues, PreflightIssue{
-				RowID:    row.ID,
-				Severity: "error",
-				Message:  fmt.Sprintf("目标路径冲突 (%s) 与行 %s 重复", dstPath, prevID),
-			})
-		} else {
-			seenTargets[normDst] = row.ID
-		}
+		targetOwners[normDst] = append(targetOwners[normDst], row.ID)
+		targetPaths[normDst] = dstPath
 
 		info, err := pathutil.StatSafe(srcPath)
 		if err != nil {
@@ -477,6 +483,20 @@ func PreflightManifest(rows []ManifestRow, opts BatchOptions) []PreflightIssue {
 				Severity: "warn",
 				Message:  fmt.Sprintf("目标文件名残留版本标识: %s", strings.Join(residuals, ", ")),
 			})
+		}
+	}
+
+	// Emit duplicate target errors for EVERY conflicting row so none silently overwrites another.
+	for normDst, owners := range targetOwners {
+		if len(owners) > 1 {
+			dstPath := targetPaths[normDst]
+			for _, id := range owners {
+				issues = append(issues, PreflightIssue{
+					RowID:    id,
+					Severity: "error",
+					Message:  fmt.Sprintf("目标路径冲突 (%s)，涉及行: %s", dstPath, strings.Join(owners, ", ")),
+				})
+			}
 		}
 	}
 	return issues

@@ -44,7 +44,7 @@
 | `input` | 是 | — | 源文档路径（可为相对 `--source-root` 的路径，或绝对路径；支持 `.docx`/`.xlsx`/`.doc`/`.xls`） |
 | `output_dir` | 是 | — | 目标输出目录（可为相对 `--out-root` 的路径，或绝对路径） |
 | `id` | 否 | 行号（从 1 开始） | 行唯一标识，用于 `batch-state.json` 与 `batch-report.csv` 追踪 |
-| `output_file` | 否 | 源文件名去扩展名 + `.md` | 输出文件名（仅文件名或相对 `output_dir` 的安全子路径，禁止 `..` 与绝对路径） |
+| `output_file` | 否 | 去版本化源文件名 + `.md` | 输出文件名（仅文件名或相对 `output_dir` 的安全子路径，禁止 `..` 与绝对路径） |
 | `action` | 否 | `convert` | `convert` 执行；`review` 仅在 `--include-review` 时执行；`skip` / `defer` 跳过并记录原因 |
 | `source_root` | 否 | 全局 `--source-root` | 按行覆盖源根路径（适合多棵源树） |
 | `title` | 否 | 首个 H1 → 去版本化文件名 | Frontmatter `title` 覆盖值 |
@@ -104,6 +104,7 @@ xlsx:
   enabled: true
   max_rows: 2000
   max_cols: 40
+  merge_style: top_left      # top_left | fill | fill_marked
 
 frontmatter:
   template_file: ""          # 可选 fm-template.yaml 路径
@@ -139,12 +140,14 @@ allowlist:
   - 'YOUR_[A-Z0-9_]+'
   - '<[^>]+>'
 binary_extensions: [".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".zip", ".7z", ".emmx", ".chm"]
+require_frontmatter: true
+check_empty_sections: false
 required_frontmatter: ["title", "status"]
 allowed_statuses: ["draft", "imported", "active"]
 fail_on_redacted_critical: false
-max_bytes: 524288
+max_bytes: 524288            # 未显式设置时继承 config.yaml 的 convert.ref_doc_max_bytes
 max_html_table_line_bytes: 4096
-low_confidence_ratio_warn: 0.3
+low_confidence_ratio_warn: 0.3  # 在 batch --with-verify 中生效
 rules:
   - id: employee_id
     severity: warn

@@ -120,7 +120,7 @@ func TestParseXLSXLeadingZerosMergesFormulasAndFilter(t *testing.T) {
 		t.Fatalf("unexpected row values (leading zero / formula / rich text): %+v", s1.Rows[1])
 	}
 
-	// Re-parse without truncation to verify merged cell propagation.
+	// Re-parse without truncation to verify merged cell styles (default top_left, fill, fill_marked).
 	wbFull, err := ParseBytes(data, ParseOptions{Sheets: []string{"EventCodes", "MissingSheet"}})
 	if err != nil {
 		t.Fatalf("ParseBytes full failed: %v", err)
@@ -131,8 +131,16 @@ func TestParseXLSXLeadingZerosMergesFormulasAndFilter(t *testing.T) {
 	if len(wbFull.Warnings) == 0 {
 		t.Fatalf("expected warning for MissingSheet")
 	}
-	if wbFull.Sheets[0].Rows[2][2] != "核心告警 (merged)" {
-		t.Fatalf("expected merged cell value, got %q", wbFull.Sheets[0].Rows[2][2])
+	if wbFull.Sheets[0].Rows[2][2] != "" {
+		t.Fatalf("expected blank merged sub-cell in default top_left mode, got %q", wbFull.Sheets[0].Rows[2][2])
+	}
+	wbFill, err := ParseBytes(data, ParseOptions{Sheets: []string{"EventCodes"}, MergeStyle: MergeStyleFill})
+	if err != nil || wbFill.Sheets[0].Rows[2][2] != "核心告警" {
+		t.Fatalf("expected plain filled merged cell in fill mode, got %+v err=%v", wbFill.Sheets[0].Rows[2], err)
+	}
+	wbMarked, err := ParseBytes(data, ParseOptions{Sheets: []string{"EventCodes"}, MergeStyle: MergeStyleFillMarked})
+	if err != nil || wbMarked.Sheets[0].Rows[2][2] != "核心告警 (merged)" {
+		t.Fatalf("expected marked merged cell in fill_marked mode, got %+v err=%v", wbMarked.Sheets[0].Rows[2], err)
 	}
 	mdFull := wbFull.RenderMarkdown("事件码表")
 	if !strings.Contains(mdFull, "| 01 | 0007 | 核心告警 |") {
@@ -141,6 +149,47 @@ func TestParseXLSXLeadingZerosMergesFormulasAndFilter(t *testing.T) {
 	mdTrunc := wb.RenderMarkdown("事件码表")
 	if !strings.Contains(mdTrunc, "```tsv") {
 		t.Fatalf("expected wide sheet rendered as TSV:\n%s", mdTrunc)
+	}
+}
+
+func TestParseXLSXZeroTemplatesAndRowColReset(t *testing.T) {
+	wbXML := `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Codes" sheetId="1" r:id="rId1"/></sheets></workbook>`
+	relsXML := `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`
+	stylesXML := `<?xml version="1.0" encoding="UTF-8"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <numFmts count="2">
+    <numFmt numFmtId="164" formatCode="&quot;EV-&quot;0000"/>
+    <numFmt numFmtId="165" formatCode="0000-0000"/>
+  </numFmts>
+  <cellXfs count="3">
+    <xf numFmtId="0"/>
+    <xf numFmtId="164"/>
+    <xf numFmtId="165"/>
+  </cellXfs>
+</styleSheet>`
+	// Intentionally omit r attributes on cells to verify cellColIdx resets at each <row>.
+	sheetXML := `<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row><c t="inlineStr"><is><t>c1</t></is></c><c t="inlineStr"><is><t>c2</t></is></c></row>
+    <row><c s="1"><v>7</v></c><c s="2"><v>123</v></c></row>
+  </sheetData>
+</worksheet>`
+	data := buildTestXLSX(t, map[string]string{
+		"xl/workbook.xml":            wbXML,
+		"xl/_rels/workbook.xml.rels": relsXML,
+		"xl/styles.xml":              stylesXML,
+		"xl/worksheets/sheet1.xml":   sheetXML,
+	})
+	wb, err := ParseBytes(data, ParseOptions{})
+	if err != nil {
+		t.Fatalf("ParseBytes failed: %v", err)
+	}
+	if len(wb.Sheets[0].Rows) != 2 || len(wb.Sheets[0].Rows[1]) != 2 {
+		t.Fatalf("expected 2x2 grid after row col reset, got %+v", wb.Sheets[0].Rows)
+	}
+	if wb.Sheets[0].Rows[1][0] != "EV-0007" || wb.Sheets[0].Rows[1][1] != "0000-0123" {
+		t.Fatalf("unexpected formatted values: %+v", wb.Sheets[0].Rows[1])
 	}
 }
 

@@ -12,6 +12,7 @@ slow_sql.log
 # Frontend build & dependencies
 frontend/node_modules/
 frontend/package-lock.json
-frontend/dist/
+frontend/dist/*
+!frontend/dist/.embed_placeholder
 frontend/.vite/
 frontend/public/version.json

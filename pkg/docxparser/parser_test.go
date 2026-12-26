@@ -182,3 +182,63 @@ func TestOpenSafeZipFileEmptyOLE2LimitsAndTrailingSpace(t *testing.T) {
 		t.Fatalf("unexpected parsed blocks: %+v", ir.Blocks)
 	}
 }
+
+func TestTableEmbeddedImagesAndStripInvariant(t *testing.T) {
+	stylesXML := `<?xml version="1.0" encoding="UTF-8"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>
+</w:styles>`
+	relsXML := `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rCover" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/cover.png"/>
+  <Relationship Id="rRev" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/rev.png"/>
+  <Relationship Id="rTbl" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/tbl.png"/>
+</Relationships>`
+	docXML := `<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:drawing><a:blip r:embed="rCover"/></w:drawing></w:r></w:p>
+    <w:tbl>
+      <w:tr><w:tc><w:p><w:r><w:t>版本</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>修订人</w:t></w:r></w:p></w:tc></w:tr>
+      <w:tr><w:tc><w:p><w:r><w:drawing><a:blip r:embed="rRev"/></w:drawing></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc></w:tr>
+    </w:tbl>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>正文</w:t></w:r></w:p>
+    <w:tbl>
+      <w:tr><w:tc><w:p><w:r><w:t>示意图</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:drawing><a:blip r:embed="rTbl"/></w:drawing></w:r></w:p></w:tc></w:tr>
+    </w:tbl>
+  </w:body>
+</w:document>`
+
+	pngBytes := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}
+	data := buildTestDocx(t, map[string]string{
+		"word/styles.xml":              stylesXML,
+		"word/_rels/document.xml.rels": relsXML,
+		"word/document.xml":            docXML,
+	}, map[string][]byte{
+		"word/media/cover.png": pngBytes,
+		"word/media/rev.png":   pngBytes,
+		"word/media/tbl.png":   pngBytes,
+	})
+
+	ir, err := ParseBytes(data, ParseOptions{StripCover: true, StripRevisionTable: true})
+	if err != nil {
+		t.Fatalf("ParseBytes failed: %v", err)
+	}
+	if len(ir.Images) != 1 || ir.Images[0].OrigFilename != "tbl.png" {
+		t.Fatalf("expected only tbl.png in ir.Images, got %+v", ir.Images)
+	}
+	imgBlocks := 0
+	for _, b := range ir.Blocks {
+		if b.Kind == BlockImage {
+			imgBlocks++
+			if b.ImageID != ir.Images[0].ID {
+				t.Fatalf("unexpected image block ID %q != %q", b.ImageID, ir.Images[0].ID)
+			}
+		}
+	}
+	if imgBlocks != 1 {
+		t.Fatalf("expected 1 BlockImage for table cell image, got %d", imgBlocks)
+	}
+}

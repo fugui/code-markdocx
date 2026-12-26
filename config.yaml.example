@@ -76,6 +76,7 @@ xlsx:
   enabled: true                         # 是否启用按清单点名的 .xlsx 转换
   max_rows: 2000                        # 单 sheet 最大读取行数
   max_cols: 40                          # 单 sheet 最大 GFM 表格列数（超出转 TSV 代码块）
+  merge_style: top_left                 # 合并单元格策略: top_left（推荐） | fill | fill_marked
 
 frontmatter:
   template_file: ""                     # 可选 fm-template.yaml 路径

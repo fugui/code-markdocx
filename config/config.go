@@ -101,9 +101,10 @@ type BatchConfig struct {
 }
 
 type XLSXConfig struct {
-	Enabled bool `yaml:"enabled"`
-	MaxRows int  `yaml:"max_rows"`
-	MaxCols int  `yaml:"max_cols"`
+	Enabled    bool   `yaml:"enabled"`
+	MaxRows    int    `yaml:"max_rows"`
+	MaxCols    int    `yaml:"max_cols"`
+	MergeStyle string `yaml:"merge_style"` // top_left | fill | fill_marked
 }
 
 type FrontmatterConfig struct {
@@ -216,9 +217,10 @@ func DefaultConfig() *Config {
 			Report:       "batch-report.csv",
 		},
 		XLSX: XLSXConfig{
-			Enabled: true,
-			MaxRows: 2000,
-			MaxCols: 40,
+			Enabled:    true,
+			MaxRows:    2000,
+			MaxCols:    40,
+			MergeStyle: "top_left",
 		},
 		Verify: VerifyConfig{
 			FailOn: "error",
@@ -369,6 +371,9 @@ func applyDefaults(cfg *Config) {
 	}
 	if cfg.XLSX.MaxCols <= 0 {
 		cfg.XLSX.MaxCols = def.XLSX.MaxCols
+	}
+	if strings.TrimSpace(cfg.XLSX.MergeStyle) == "" {
+		cfg.XLSX.MergeStyle = def.XLSX.MergeStyle
 	}
 	if strings.TrimSpace(cfg.Verify.FailOn) == "" {
 		cfg.Verify.FailOn = def.Verify.FailOn

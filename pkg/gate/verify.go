@@ -222,7 +222,7 @@ func verifyMarkdownContent(filePath, content string, cfg *RuleConfig) FileReport
 				}
 			}
 		}
-	} else if cfg.RequireFrontmatter {
+	} else if cfg.IsRequireFrontmatter() {
 		fr.Errors = append(fr.Errors, Finding{
 			Rule:    "V-FM-MISSING",
 			Line:    1,
@@ -359,8 +359,10 @@ func verifyMarkdownContent(filePath, content string, cfg *RuleConfig) FileReport
 		}
 	}
 
-	// Empty heading section detection (two consecutive headings of same or higher level with no body).
-	detectEmptySections(bodyLines, bodyStartLine, &fr)
+	// Empty heading section detection (opt-in via check_empty_sections: true in rules.yaml).
+	if cfg.IsCheckEmptySections() {
+		detectEmptySections(bodyLines, bodyStartLine, &fr)
+	}
 
 	// Asset deadlink check
 	assetRefs := mdpolish.ReferencedAssets(body)
@@ -452,6 +454,13 @@ func detectEmptySections(bodyLines []string, offset int, fr *FileReport) {
 		if trimmed != "" {
 			hasContent = true
 		}
+	}
+	if lastHeadingLine >= 0 && !hasContent {
+		fr.Warnings = append(fr.Warnings, Finding{
+			Rule:    "V-EMPTY-SECTION",
+			Line:    offset + lastHeadingLine + 1,
+			Message: "检测到空章节（标题后无正文内容）",
+		})
 	}
 }
 

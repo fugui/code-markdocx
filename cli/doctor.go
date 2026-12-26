@@ -12,6 +12,7 @@ import (
 
 	"code-markdocx/pkg/batch"
 	"code-markdocx/pkg/imgprep"
+	"code-markdocx/pkg/pathutil"
 )
 
 func RunDoctor(args []string) int {
@@ -73,6 +74,16 @@ func RunDoctor(args []string) int {
 	} else {
 		_ = os.Remove(probeFile)
 		fmt.Printf("[OK]   output_dir: 可写 (%s)\n", checkDir)
+		if freeBytes, derr := pathutil.FreeDiskBytes(checkDir); derr != nil {
+			fmt.Printf("[WARN] disk_free: 无法读取可用空间 (%v)\n", derr)
+		} else {
+			gb := float64(freeBytes) / (1024 * 1024 * 1024)
+			if freeBytes < 1<<30 {
+				fmt.Printf("[WARN] disk_free: 可用空间不足 1 GB (%.2f GB)\n", gb)
+			} else {
+				fmt.Printf("[OK]   disk_free: %.2f GB 可用\n", gb)
+			}
+		}
 	}
 
 	// 4. Built-in sample .docx dry-run conversion
