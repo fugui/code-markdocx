@@ -2,6 +2,8 @@ package imgprep
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"image"
 	"image/color"
@@ -10,8 +12,14 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"code-markdocx/pkg/docxparser"
+)
+
+const (
+	NamingSequence = "sequence"
+	NamingHash     = "hash"
 )
 
 type PrepOptions struct {
@@ -20,14 +28,29 @@ type PrepOptions struct {
 	DedupeLogoThreshold int
 	SofficePath         string
 	OutputDir           string
+	AssetNaming         string // "sequence" (default, Web-compatible) or "hash"
 }
 
 type PreparedImage struct {
-	DecodeFailed bool
-	Asset        *docxparser.ImageAsset
-	PreparedPath string
-	PreparedCT   string
-	PreparedData []byte
+	DecodeFailed   bool
+	Asset          *docxparser.ImageAsset
+	PreparedPath   string
+	PreparedCT     string
+	PreparedData   []byte
+	PreparedSHA256 string
+	AssetFilename  string
+}
+
+// AssetFilenameFor computes the deterministic output filename for a prepared image.
+func AssetFilenameFor(naming, imageID, sha256Hex, contentType string) string {
+	ext := ".png"
+	if strings.EqualFold(strings.TrimSpace(contentType), "image/jpeg") {
+		ext = ".jpg"
+	}
+	if strings.EqualFold(strings.TrimSpace(naming), NamingHash) && len(sha256Hex) >= 12 {
+		return "img-" + sha256Hex[:12] + ext
+	}
+	return imageID + ext
 }
 
 func PrepareImages(assets []*docxparser.ImageAsset, opts PrepOptions) ([]*PreparedImage, error) {
@@ -39,6 +62,9 @@ func PrepareImages(assets []*docxparser.ImageAsset, opts PrepOptions) ([]*Prepar
 	}
 	if opts.DedupeLogoThreshold <= 0 {
 		opts.DedupeLogoThreshold = 3
+	}
+	if strings.TrimSpace(opts.AssetNaming) == "" {
+		opts.AssetNaming = NamingSequence
 	}
 
 	// Count duplicate SHA256 hashes (repeated header/footer logos)
@@ -117,15 +143,17 @@ func PrepareImages(assets []*docxparser.ImageAsset, opts PrepOptions) ([]*Prepar
 			}
 		}
 
+		if len(item.PreparedData) > 0 {
+			sum := sha256.Sum256(item.PreparedData)
+			item.PreparedSHA256 = hex.EncodeToString(sum[:])
+			item.AssetFilename = AssetFilenameFor(opts.AssetNaming, a.ID, item.PreparedSHA256, item.PreparedCT)
+		}
+
 		if opts.OutputDir != "" && len(item.PreparedData) > 0 {
 			if err := os.MkdirAll(opts.OutputDir, 0750); err != nil {
 				return nil, fmt.Errorf("create image output dir: %w", err)
 			}
-			ext := ".png"
-			if item.PreparedCT == "image/jpeg" {
-				ext = ".jpg"
-			}
-			outPath := filepath.Join(opts.OutputDir, a.ID+ext)
+			outPath := filepath.Join(opts.OutputDir, item.AssetFilename)
 			if err := os.WriteFile(outPath, item.PreparedData, 0640); err != nil {
 				return nil, fmt.Errorf("write prepared image %s: %w", outPath, err)
 			}

@@ -63,8 +63,8 @@ func TestAssembleAndPreflight(t *testing.T) {
 	if rep.HasInlineBase64 {
 		t.Fatalf("did not expect base64")
 	}
-	if len(rep.SecretWarnings) == 0 {
-		t.Fatalf("expected secret warning for sk- token")
+	if len(rep.SecretWarnings) < 2 {
+		t.Fatalf("expected both token_prefix and key_assignment warnings on same line, got %+v", rep.SecretWarnings)
 	}
 	if rep.ImageStats.Done != 1 || rep.ImageStats.Skipped != 1 || rep.ImageStats.UnsupportedVector != 1 {
 		t.Fatalf("unexpected image stats: %+v", rep.ImageStats)

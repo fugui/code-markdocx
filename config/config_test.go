@@ -140,3 +140,9 @@ func TestVLMPlaceholderKeyNotConfigured(t *testing.T) {
 		t.Fatalf("placeholder API key must report IsConfigured=false")
 	}
 }
+
+func TestLoadConfigStrictMissingErrors(t *testing.T) {
+	if _, err := LoadConfigStrict(filepath.Join(t.TempDir(), "missing.yaml")); err == nil {
+		t.Fatalf("expected error from LoadConfigStrict for missing file")
+	}
+}

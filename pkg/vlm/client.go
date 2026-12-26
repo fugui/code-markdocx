@@ -14,20 +14,24 @@ import (
 )
 
 type ClientConfig struct {
-	BaseURL           string
-	APIKey            string
-	Model             string
-	Timeout           time.Duration
-	MaxRetries        int
-	Temperature       float64
-	MaxTokens         int
-	UserAgent         string
-	ExtraSystemPrompt string
+	BaseURL              string
+	APIKey               string
+	Model                string
+	Timeout              time.Duration
+	MaxRetries           int
+	Temperature          float64
+	MaxTokens            int
+	UserAgent            string
+	ExtraSystemPrompt    string
+	MaxGlobalConcurrency int
+	CacheDir             string
 }
 
 type Client struct {
 	cfg        ClientConfig
 	httpClient *http.Client
+	sem        chan struct{}
+	cache      *DiskCache
 }
 
 func NewClient(cfg ClientConfig) *Client {
@@ -38,20 +42,58 @@ func NewClient(cfg ClientConfig) *Client {
 	if cfg.MaxTokens <= 0 {
 		cfg.MaxTokens = 4096
 	}
+	var sem chan struct{}
+	if cfg.MaxGlobalConcurrency > 0 {
+		sem = make(chan struct{}, cfg.MaxGlobalConcurrency)
+	}
 	return &Client{
 		cfg: cfg,
 		httpClient: &http.Client{
 			Timeout: timeout,
 		},
+		sem:   sem,
+		cache: NewDiskCache(cfg.CacheDir),
 	}
 }
 
 func (c *Client) ConvertImage(ctx context.Context, in ConvertImageInput) (*VLMResult, error) {
+	if c.cache != nil && len(in.ImageBytes) > 0 {
+		key := ComputeCacheKey(in.ImageBytes, c.cfg.Model, in.GlossaryHints, c.cfg.ExtraSystemPrompt)
+		if cached, ok := c.cache.Get(key); ok {
+			return cached, nil
+		}
+		res, err := c.callVision(ctx, in, BuildImageUserPrompt(in))
+		if err != nil {
+			return nil, err
+		}
+		_ = c.cache.Put(key, res)
+		return res, nil
+	}
 	return c.callVision(ctx, in, BuildImageUserPrompt(in))
 }
 
 func (c *Client) RepairImage(ctx context.Context, in RepairImageInput) (*VLMResult, error) {
 	return c.callVision(ctx, in.ConvertImageInput, BuildRepairUserPrompt(in))
+}
+
+// Ping sends a minimal 1x1 PNG request to verify VLM gateway connectivity and credentials.
+func (c *Client) Ping(ctx context.Context) error {
+	if strings.TrimSpace(c.cfg.BaseURL) == "" || strings.TrimSpace(c.cfg.Model) == "" {
+		return fmt.Errorf("VLM 未配置 base_url 或 model")
+	}
+	// Minimal valid 1x1 transparent PNG.
+	oneByOnePNG, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+	dataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(oneByOnePNG)
+	messages := []map[string]any{
+		{
+			"role": "user",
+			"content": []map[string]any{
+				{"type": "text", "text": "Respond with OK."},
+				{"type": "image_url", "image_url": map[string]string{"url": dataURI}},
+			},
+		},
+	}
+	return c.callChatWithRetry(ctx, messages, func(_ string) error { return nil })
 }
 
 func (c *Client) callVision(ctx context.Context, in ConvertImageInput, userPrompt string) (*VLMResult, error) {
@@ -158,6 +200,14 @@ type chatCompletionResp struct {
 }
 
 func (c *Client) doHTTP(ctx context.Context, endpoint string, reqBody []byte) (string, bool, error) {
+	if c.sem != nil {
+		select {
+		case c.sem <- struct{}{}:
+			defer func() { <-c.sem }()
+		case <-ctx.Done():
+			return "", false, ctx.Err()
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqBody))
 	if err != nil {
 		return "", false, err

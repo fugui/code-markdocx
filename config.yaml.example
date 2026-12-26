@@ -38,11 +38,13 @@ vlm:
   model: "gpt-4o"                       # 具备视觉能力的模型名称（如 qwen2.5-vl-72b / gpt-4o / gemini-2.5-pro）
   timeout_seconds: 90                   # 单张图片 VLM 请求超时（秒）
   max_concurrency: 3                    # 单任务图片并发识图上限
+  global_max_concurrency: 0             # batch 多 worker 共享的全局 VLM 并发上限（0 回退 max_concurrency）
   max_retries: 2                        # 瞬态故障 (429/5xx) 自动重试次数
   temperature: 0.1                      # 采样温度（建议 0.0 ~ 0.2 保持结构稳定）
   max_tokens: 4096                      # 单张图片最大输出 Token
   user_agent: ""                        # 可选自定义 User-Agent；留空默认 Code-Markdocx/<version>
   extra_system_prompt: ""               # 可选追加团队规范提示词（如特定 Mermaid 风格或系统名词约定）
+  cache_dir: ""                         # 可选本地 VLM 响应缓存目录（保证重跑幂等）
 
 # ── .docx 解析与去噪默认策略 ──
 convert:
@@ -52,8 +54,35 @@ convert:
   min_image_px: 48                      # 小于 min_image_px x min_image_px 的小图标自动跳过
   max_image_dim: 2048                   # 送入 VLM 前图片最大边长限制（像素）
   dedupe_logo_threshold: 3              # 同一图片在文档中出现 >= N 次视为页眉/装饰 Logo 自动跳过
-  soffice_path: ""                      # 可选 LibreOffice soffice 路径（用于转 .emf/.wmf 矢量图；留空自动探测）
+  soffice_path: ""                      # 可选 LibreOffice soffice 路径（用于转 .emf/.wmf 矢量图与 .doc/.xls；留空自动探测）
   ref_doc_max_bytes: 524288             # 对齐 code-archdoc 的单篇参考文档上限（默认 512 KB）
+  assets:
+    naming: hash                        # hash | sequence（CLI 默认 hash，Web 保持 sequence）
+    keep_policy: auto                   # auto | all | none
+  redact: false                         # 自动打码疑似凭据并导出审计 CSV
+  glossary_file: ""                     # 可选批量/CLI 场景术语表文件路径
+  zip_max_files: 2000                   # OOXML Zip 最大条目数
+  zip_max_single_entry_mb: 50           # OOXML 单条目解压上限 (MB)
+  zip_max_total_mb: 200                 # OOXML 总解压上限 (MB)
+
+# ── CLI 批处理、xlsx、Frontmatter 与门禁配置 ──
+batch:
+  workers: 2                            # 批量并发 worker 数（仅本地解析/IO 并发）
+  fail_on_verify: true                  # verify 存在 error 时退出码非零
+  state_file: "batch-state.json"        # 断点续跑状态文件
+  report: "batch-report.csv"            # 批处理汇总报告 CSV（UTF-8 with BOM）
+
+xlsx:
+  enabled: true                         # 是否启用按清单点名的 .xlsx 转换
+  max_rows: 2000                        # 单 sheet 最大读取行数
+  max_cols: 40                          # 单 sheet 最大 GFM 表格列数（超出转 TSV 代码块）
+
+frontmatter:
+  template_file: ""                     # 可选 fm-template.yaml 路径
+
+verify:
+  rules_file: ""                        # 可选 rules.yaml 门禁规则路径
+  fail_on: error                        # error | warn
 
 # ── 持久化存储、30 天保留期与按用户配额 ──
 storage:

@@ -3,6 +3,8 @@ package docxparser
 import (
 	"archive/zip"
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -130,5 +132,53 @@ func TestOpenSafeZipRejectsTraversal(t *testing.T) {
 	}, nil)
 	if _, err := OpenSafeZip(data); err == nil {
 		t.Fatalf("expected path traversal error")
+	}
+}
+
+func TestOpenSafeZipFileEmptyOLE2LimitsAndTrailingSpace(t *testing.T) {
+	dir := t.TempDir()
+
+	// 0-byte file
+	emptyPath := filepath.Join(dir, "empty.docx")
+	if err := os.WriteFile(emptyPath, nil, 0644); err != nil {
+		t.Fatalf("write empty: %v", err)
+	}
+	if _, err := OpenSafeZipFile(emptyPath); err == nil || !strings.Contains(err.Error(), "0 bytes") {
+		t.Fatalf("expected 0-byte error, got %v", err)
+	}
+
+	// OLE2 magic (legacy .doc / encrypted docx)
+	olePath := filepath.Join(dir, "legacy.doc")
+	oleData := []byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0x01, 0x02}
+	if err := os.WriteFile(olePath, oleData, 0644); err != nil {
+		t.Fatalf("write ole: %v", err)
+	}
+	if _, err := OpenSafeZipFile(olePath); err == nil || !strings.Contains(err.Error(), "OLE2") {
+		t.Fatalf("expected OLE2 error, got %v", err)
+	}
+
+	// Custom ZipLimits enforcement
+	valid := buildTestDocx(t, map[string]string{
+		"word/document.xml": "<w:document><w:body><w:p><w:r><w:t>hello</w:t></w:r></w:p></w:body></w:document>",
+		"word/extra.xml":    strings.Repeat("x", 1024),
+	}, nil)
+	if _, err := OpenSafeZipWithLimits(valid, ZipLimits{MaxFiles: 1}); err == nil {
+		t.Fatalf("expected max file limit error")
+	}
+	if _, err := OpenSafeZipWithLimits(valid, ZipLimits{MaxSingleEntryBytes: 100}); err == nil {
+		t.Fatalf("expected single entry limit error")
+	}
+
+	// Seekable file read + trailing space before extension
+	spacedPath := filepath.Join(dir, "design (EDS) .docx")
+	if err := os.WriteFile(spacedPath, valid, 0644); err != nil {
+		t.Fatalf("write spaced docx: %v", err)
+	}
+	ir, err := ParseFile(spacedPath, ParseOptions{})
+	if err != nil {
+		t.Fatalf("ParseFile spaced docx failed: %v", err)
+	}
+	if len(ir.Blocks) != 1 || ir.Blocks[0].Text != "hello" {
+		t.Fatalf("unexpected parsed blocks: %+v", ir.Blocks)
 	}
 }

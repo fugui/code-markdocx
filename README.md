@@ -47,15 +47,36 @@ make build
 - 集成到 `code-bench`：在 `code-bench/config.yaml` 的 `gateways` 注册 `markdocx: { url: "http://127.0.0.1:8105", ... }`，确保两端 `auth.jwt_secret` 与 `database` 配置对齐。
 - 独立访问：`http://127.0.0.1:8105`（需开启 `auth.standalone_mode: true` 并配置共享库 `users` 表）。
 
-### 2. CLI 离线批量转换（零数据库、零登录依赖）
+### 2. CLI 离线批量转换、Frontmatter 与门禁校验（零数据库、零登录依赖）
 
 ```bash
-# 带 VLM 转译并输出离线图文对照 HTML
-./code-markdocx-server convert --config config.yaml --review-html review.html -o arch.md arch.docx
+# 环境自检（配置 / VLM 网关连通 / soffice / 目录可写 / 样例试转）
+./code-markdocx-server doctor --config config.yaml
 
-# 仅提取纯文本与占位（不调 VLM）
+# 单文件转换（自动落盘 assets/、Content-Hash 命名、可选 Frontmatter 与拆分）
+./code-markdocx-server convert --config config.yaml --with-frontmatter --review-html review.html -o arch.md arch.docx
+
+# 仅提取纯文本与保留原图（不调 VLM）
 ./code-markdocx-server convert --no-vlm -o arch.md arch.docx
+
+# 清单驱动批量转换（支持断点续跑、本地 VLM 缓存、审阅汇总页与 verify 门禁）
+./code-markdocx-server batch --manifest manifest.csv --source-root /src --out-root /out \
+  --config config.yaml --with-frontmatter --with-verify --with-review
+
+# 单独注入 Frontmatter / 执行门禁校验 / 文件名去版本化
+./code-markdocx-server frontmatter --in /out --template fm-template.yaml
+./code-markdocx-server verify --path /out --rules rules.yaml --report verify-report.json
+./code-markdocx-server normalize-name "XY MC V100R001C00 设计说明书_V2.0.docx"
 ```
+
+- **权威 Manifest CSV v1**（最小仅需 `input,output_dir` 两列，完整规范见 [03-sdd-cli-batch-and-gate.md](docs/02-design/03-sdd-cli-batch-and-gate.md)）：
+  ```csv
+  input,output_dir
+  docs/architecture.docx,out/arch
+  data/4plus1.xlsx,out/arch
+  ```
+- **统一退出码**：`0` 通过；`1` 运行失败或门禁 error；`2` 参数/配置/清单错误；`3` 严格模式（`--strict`）下仅存在 warn。
+- **架构决策与设计文档**：[02-adr-cli-batch-pipeline.md](docs/02-design/02-adr-cli-batch-pipeline.md)、[03-sdd-cli-batch-and-gate.md](docs/02-design/03-sdd-cli-batch-and-gate.md)。
 
 ## 质量门禁
 

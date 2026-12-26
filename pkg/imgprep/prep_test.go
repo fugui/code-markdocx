@@ -83,3 +83,32 @@ func TestUnreadableImageDegradesConversion(t *testing.T) {
 		t.Fatal("需区分解码失败与主动去噪")
 	}
 }
+
+func TestAssetNamingHashAndSequence(t *testing.T) {
+	imgBytes := makePNG(t, 120, 80)
+	assets := []*docxparser.ImageAsset{
+		{ID: "img-001", Ext: ".png", ContentType: "image/png", RawBytes: imgBytes, SHA256: "a1"},
+		{ID: "img-002", Ext: ".png", ContentType: "image/png", RawBytes: imgBytes, SHA256: "a1"},
+	}
+
+	resHash, err := PrepareImages(assets, PrepOptions{AssetNaming: NamingHash, DedupeLogoThreshold: 5})
+	if err != nil {
+		t.Fatalf("PrepareImages hash failed: %v", err)
+	}
+	if resHash[0].AssetFilename == "" || !bytes.HasPrefix([]byte(resHash[0].AssetFilename), []byte("img-")) {
+		t.Fatalf("expected hash filename even without OutputDir, got %q", resHash[0].AssetFilename)
+	}
+	if resHash[0].AssetFilename != resHash[1].AssetFilename {
+		t.Fatalf("identical content should produce identical hash filename: %q vs %q", resHash[0].AssetFilename, resHash[1].AssetFilename)
+	}
+
+	if got := AssetFilenameFor(NamingSequence, "img-007", "abcdef1234567890", "image/jpeg"); got != "img-007.jpg" {
+		t.Fatalf("unexpected sequence name: %q", got)
+	}
+}
+
+func TestConvertOfficeDocNoSoffice(t *testing.T) {
+	if _, err := ConvertOfficeDoc("", "/nonexistent.doc", "docx", t.TempDir()); err == nil {
+		t.Fatalf("expected error when soffice is empty")
+	}
+}

@@ -12,7 +12,7 @@ COMMON_SRCS     := $(shell find $(COMMON_DIR) -type f 2>/dev/null)
 FRONTEND_SRCS   := $(shell find $(FRONTEND_DIR) -type f -not -path "*/node_modules/*" -not -path "*/dist/*" 2>/dev/null) $(COMMON_SRCS)
 BACKEND_SRCS    := $(shell find . -type f \( -name "*.go" -o -name "go.mod" -o -name "go.sum" \) -not -path "*/$(FRONTEND_DIR)/*" -not -path "*/.git/*")
 
-.PHONY: all build install frontend backend clean clean-bin run test test-db-gc lint lint-arch
+.PHONY: all build build-windows install frontend backend clean clean-bin run test test-db-gc lint lint-arch
 
 all: build
 
@@ -53,6 +53,9 @@ backend: $(BINARY)
 
 $(BINARY): $(BACKEND_SRCS) $(DIST_DIR)
 	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o $(BINARY) .
+
+build-windows: $(BACKEND_SRCS) $(DIST_DIR)
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o code-markdocx-server.exe .
 
 clean:
 	rm -rf $(DIST_DIR) $(BINARY)

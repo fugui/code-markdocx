@@ -26,15 +26,24 @@ var (
 )
 
 func ParseFile(filePath string, opts ParseOptions) (*DocumentIR, error) {
-	sz, err := OpenSafeZipFile(filePath)
+	return ParseFileWithLimits(filePath, opts, DefaultZipLimits())
+}
+
+func ParseFileWithLimits(filePath string, opts ParseOptions, limits ZipLimits) (*DocumentIR, error) {
+	sz, err := OpenSafeZipFileWithLimits(filePath, limits)
 	if err != nil {
 		return nil, err
 	}
+	defer sz.Close()
 	return parseSafeZip(sz, opts)
 }
 
 func ParseBytes(data []byte, opts ParseOptions) (*DocumentIR, error) {
-	sz, err := OpenSafeZip(data)
+	return ParseBytesWithLimits(data, opts, DefaultZipLimits())
+}
+
+func ParseBytesWithLimits(data []byte, opts ParseOptions, limits ZipLimits) (*DocumentIR, error) {
+	sz, err := OpenSafeZipWithLimits(data, limits)
 	if err != nil {
 		return nil, err
 	}

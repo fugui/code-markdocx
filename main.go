@@ -44,6 +44,16 @@ func main() {
 		switch os.Args[1] {
 		case "convert":
 			os.Exit(cli.RunConvert(os.Args[2:]))
+		case "batch":
+			os.Exit(cli.RunBatch(os.Args[2:]))
+		case "frontmatter":
+			os.Exit(cli.RunFrontmatter(os.Args[2:]))
+		case "verify":
+			os.Exit(cli.RunVerify(os.Args[2:]))
+		case "doctor":
+			os.Exit(cli.RunDoctor(os.Args[2:]))
+		case "normalize-name":
+			os.Exit(cli.RunNormalizeName(os.Args[2:]))
 		case "version":
 			commonVersion.PrintCLI(config.ServiceName)
 			return

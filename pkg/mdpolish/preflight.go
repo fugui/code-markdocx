@@ -119,15 +119,18 @@ func Analyze(markdown string, states []*ImageState, maxBytes int64) PreflightRep
 			rep.SecretWarnings = append(rep.SecretWarnings, SecretWarning{
 				Line: lineNo, Rule: "pem_private_key", Snippet: "-----BEGIN ... PRIVATE KEY-----",
 			})
-		} else if m := tokenPrefixRe.FindString(line); m != "" {
+		}
+		for _, m := range tokenPrefixRe.FindAllString(line, -1) {
 			rep.SecretWarnings = append(rep.SecretWarnings, SecretWarning{
 				Line: lineNo, Rule: "token_prefix", Snippet: maskSecret(m),
 			})
-		} else if m := urlCredRe.FindString(line); m != "" {
+		}
+		for _, m := range urlCredRe.FindAllString(line, -1) {
 			rep.SecretWarnings = append(rep.SecretWarnings, SecretWarning{
 				Line: lineNo, Rule: "url_credential", Snippet: maskSecret(m),
 			})
-		} else if m := pwdAssignRe.FindString(line); m != "" {
+		}
+		for _, m := range pwdAssignRe.FindAllString(line, -1) {
 			rep.SecretWarnings = append(rep.SecretWarnings, SecretWarning{
 				Line: lineNo, Rule: "key_assignment", Snippet: maskSecret(m),
 			})

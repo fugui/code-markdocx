@@ -32,16 +32,18 @@ type ServerConfig struct {
 }
 
 type VLMConfig struct {
-	BaseURL           string  `yaml:"base_url"`
-	APIKey            string  `yaml:"api_key"`
-	Model             string  `yaml:"model"`
-	TimeoutSeconds    int     `yaml:"timeout_seconds"`
-	MaxConcurrency    int     `yaml:"max_concurrency"`
-	MaxRetries        int     `yaml:"max_retries"`
-	Temperature       float64 `yaml:"temperature"`
-	MaxTokens         int     `yaml:"max_tokens"`
-	UserAgent         string  `yaml:"user_agent"`
-	ExtraSystemPrompt string  `yaml:"extra_system_prompt"`
+	BaseURL              string  `yaml:"base_url"`
+	APIKey               string  `yaml:"api_key"`
+	Model                string  `yaml:"model"`
+	TimeoutSeconds       int     `yaml:"timeout_seconds"`
+	MaxConcurrency       int     `yaml:"max_concurrency"`
+	GlobalMaxConcurrency int     `yaml:"global_max_concurrency"`
+	MaxRetries           int     `yaml:"max_retries"`
+	Temperature          float64 `yaml:"temperature"`
+	MaxTokens            int     `yaml:"max_tokens"`
+	UserAgent            string  `yaml:"user_agent"`
+	ExtraSystemPrompt    string  `yaml:"extra_system_prompt"`
+	CacheDir             string  `yaml:"cache_dir"`
 }
 
 // IsConfigured reports whether static VLM settings are usable for API calls.
@@ -69,15 +71,48 @@ func (v VLMConfig) EffectiveUserAgent() string {
 	return "Code-Markdocx/" + ver
 }
 
+type AssetsConfig struct {
+	Naming     string `yaml:"naming"`      // hash | sequence (CLI default hash; Web stays sequence)
+	KeepPolicy string `yaml:"keep_policy"` // auto | all | none
+}
+
 type ConvertConfig struct {
-	StripTOC            bool   `yaml:"strip_toc"`
-	StripCover          bool   `yaml:"strip_cover"`
-	StripRevisionTable  bool   `yaml:"strip_revision_table"`
-	MinImagePx          int    `yaml:"min_image_px"`
-	MaxImageDim         int    `yaml:"max_image_dim"`
-	DedupeLogoThreshold int    `yaml:"dedupe_logo_threshold"`
-	SofficePath         string `yaml:"soffice_path"`
-	RefDocMaxBytes      int64  `yaml:"ref_doc_max_bytes"`
+	StripTOC            bool         `yaml:"strip_toc"`
+	StripCover          bool         `yaml:"strip_cover"`
+	StripRevisionTable  bool         `yaml:"strip_revision_table"`
+	MinImagePx          int          `yaml:"min_image_px"`
+	MaxImageDim         int          `yaml:"max_image_dim"`
+	DedupeLogoThreshold int          `yaml:"dedupe_logo_threshold"`
+	SofficePath         string       `yaml:"soffice_path"`
+	RefDocMaxBytes      int64        `yaml:"ref_doc_max_bytes"`
+	Assets              AssetsConfig `yaml:"assets"`
+	Redact              bool         `yaml:"redact"`
+	GlossaryFile        string       `yaml:"glossary_file"`
+	ZipMaxFiles         int          `yaml:"zip_max_files"`
+	ZipMaxSingleEntryMB int          `yaml:"zip_max_single_entry_mb"`
+	ZipMaxTotalMB       int          `yaml:"zip_max_total_mb"`
+}
+
+type BatchConfig struct {
+	Workers      int    `yaml:"workers"`
+	FailOnVerify bool   `yaml:"fail_on_verify"`
+	StateFile    string `yaml:"state_file"`
+	Report       string `yaml:"report"`
+}
+
+type XLSXConfig struct {
+	Enabled bool `yaml:"enabled"`
+	MaxRows int  `yaml:"max_rows"`
+	MaxCols int  `yaml:"max_cols"`
+}
+
+type FrontmatterConfig struct {
+	TemplateFile string `yaml:"template_file"`
+}
+
+type VerifyConfig struct {
+	RulesFile string `yaml:"rules_file"`
+	FailOn    string `yaml:"fail_on"` // error | warn
 }
 
 const DefaultAssetRetentionDays = 365
@@ -118,12 +153,16 @@ func (s StorageConfig) EffectiveRetentionDays() int {
 }
 
 type Config struct {
-	Server   ServerConfig                `yaml:"server"`
-	Database commonModels.DatabaseConfig `yaml:"database"`
-	Auth     commonModels.AuthConfig     `yaml:"auth"`
-	VLM      VLMConfig                   `yaml:"vlm"`
-	Convert  ConvertConfig               `yaml:"convert"`
-	Storage  StorageConfig               `yaml:"storage"`
+	Server      ServerConfig                `yaml:"server"`
+	Database    commonModels.DatabaseConfig `yaml:"database"`
+	Auth        commonModels.AuthConfig     `yaml:"auth"`
+	VLM         VLMConfig                   `yaml:"vlm"`
+	Convert     ConvertConfig               `yaml:"convert"`
+	Batch       BatchConfig                 `yaml:"batch"`
+	XLSX        XLSXConfig                  `yaml:"xlsx"`
+	Frontmatter FrontmatterConfig           `yaml:"frontmatter"`
+	Verify      VerifyConfig                `yaml:"verify"`
+	Storage     StorageConfig               `yaml:"storage"`
 }
 
 func DefaultConfig() *Config {
@@ -162,6 +201,27 @@ func DefaultConfig() *Config {
 			MaxImageDim:         2048,
 			DedupeLogoThreshold: 3,
 			RefDocMaxBytes:      524288,
+			Assets: AssetsConfig{
+				Naming:     "hash",
+				KeepPolicy: "auto",
+			},
+			ZipMaxFiles:         2000,
+			ZipMaxSingleEntryMB: 50,
+			ZipMaxTotalMB:       200,
+		},
+		Batch: BatchConfig{
+			Workers:      2,
+			FailOnVerify: true,
+			StateFile:    "batch-state.json",
+			Report:       "batch-report.csv",
+		},
+		XLSX: XLSXConfig{
+			Enabled: true,
+			MaxRows: 2000,
+			MaxCols: 40,
+		},
+		Verify: VerifyConfig{
+			FailOn: "error",
 		},
 		Storage: StorageConfig{
 			AssetRetentionDays:  DefaultAssetRetentionDays,
@@ -177,13 +237,22 @@ func DefaultConfig() *Config {
 }
 
 func LoadConfig(path string) (*Config, error) {
+	return loadConfig(path, false)
+}
+
+// LoadConfigStrict behaves like LoadConfig except it returns an error if the config file does not exist.
+func LoadConfigStrict(path string) (*Config, error) {
+	return loadConfig(path, true)
+}
+
+func loadConfig(path string, strict bool) (*Config, error) {
 	cfg := DefaultConfig()
 	if strings.TrimSpace(path) == "" {
 		return cfg, nil
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if os.IsNotExist(err) && !strict {
 			return cfg, nil
 		}
 		return nil, fmt.Errorf("read config %s: %w", path, err)
@@ -270,6 +339,39 @@ func applyDefaults(cfg *Config) {
 	}
 	if cfg.Convert.RefDocMaxBytes <= 0 {
 		cfg.Convert.RefDocMaxBytes = def.Convert.RefDocMaxBytes
+	}
+	if strings.TrimSpace(cfg.Convert.Assets.Naming) == "" {
+		cfg.Convert.Assets.Naming = def.Convert.Assets.Naming
+	}
+	if strings.TrimSpace(cfg.Convert.Assets.KeepPolicy) == "" {
+		cfg.Convert.Assets.KeepPolicy = def.Convert.Assets.KeepPolicy
+	}
+	if cfg.Convert.ZipMaxFiles <= 0 {
+		cfg.Convert.ZipMaxFiles = def.Convert.ZipMaxFiles
+	}
+	if cfg.Convert.ZipMaxSingleEntryMB <= 0 {
+		cfg.Convert.ZipMaxSingleEntryMB = def.Convert.ZipMaxSingleEntryMB
+	}
+	if cfg.Convert.ZipMaxTotalMB <= 0 {
+		cfg.Convert.ZipMaxTotalMB = def.Convert.ZipMaxTotalMB
+	}
+	if cfg.Batch.Workers <= 0 {
+		cfg.Batch.Workers = def.Batch.Workers
+	}
+	if strings.TrimSpace(cfg.Batch.StateFile) == "" {
+		cfg.Batch.StateFile = def.Batch.StateFile
+	}
+	if strings.TrimSpace(cfg.Batch.Report) == "" {
+		cfg.Batch.Report = def.Batch.Report
+	}
+	if cfg.XLSX.MaxRows <= 0 {
+		cfg.XLSX.MaxRows = def.XLSX.MaxRows
+	}
+	if cfg.XLSX.MaxCols <= 0 {
+		cfg.XLSX.MaxCols = def.XLSX.MaxCols
+	}
+	if strings.TrimSpace(cfg.Verify.FailOn) == "" {
+		cfg.Verify.FailOn = def.Verify.FailOn
 	}
 
 	if strings.TrimSpace(cfg.Storage.DataDir) == "" {

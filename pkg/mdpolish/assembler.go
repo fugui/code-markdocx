@@ -29,6 +29,7 @@ type ImageState struct {
 	Width             int                 `json:"width"`
 	Height            int                 `json:"height"`
 	Status            ImageStatus         `json:"status"`
+	PreSkipped        bool                `json:"pre_skipped,omitempty"`
 	Skipped           bool                `json:"skipped"`
 	SkipReason        string              `json:"skip_reason,omitempty"`
 	KeepOriginal      bool                `json:"keep_original"`
