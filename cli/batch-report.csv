@@ -1,3 +1,0 @@
-﻿id,input,output,status,duration_ms,images_total,images_done,images_failed,images_kept_original,mermaid_blocks,byte_size,verify_errors,verify_warnings,error,notes
-1,/tmp/TestCLISubcommandsEndToEnd561092828/001/arch_V1.0.docx,,failed,0,0,0,0,0,0,0,0,0,"preflight: 目标路径冲突 (/tmp/TestCLISubcommandsEndToEnd561092828/001/dup-out/same.md)，涉及行: 1, 2",
-2,/tmp/TestCLISubcommandsEndToEnd561092828/001/arch_V1.0.docx,,failed,0,0,0,0,0,0,0,0,0,"preflight: 目标路径冲突 (/tmp/TestCLISubcommandsEndToEnd561092828/001/dup-out/same.md)，涉及行: 1, 2",

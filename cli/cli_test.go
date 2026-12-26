@@ -148,6 +148,7 @@ func TestCLISubcommandsEndToEnd(t *testing.T) {
 	if code := RunBatch([]string{
 		"--manifest", dupManifest,
 		"--no-vlm",
+		"--report", filepath.Join(dir, "dup-report.csv"),
 		"--preflight-report", filepath.Join(dir, "pf.json"),
 	}); code != 2 {
 		t.Fatalf("expected batch exit code 2 for preflight duplicate target, got %d", code)
