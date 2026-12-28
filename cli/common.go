@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 
 	"code-markdocx/config"
 	"code-markdocx/pkg/docxparser"
+	"code-markdocx/pkg/mdpolish"
 	"code-markdocx/pkg/pathutil"
 	"code-markdocx/pkg/vlm"
 )
@@ -36,7 +38,27 @@ func flagVisited(fs *flag.FlagSet, name string) bool {
 	return visited
 }
 
-func buildVLMClient(cfg *config.Config, cacheDirOverride string, maxGlobal int) *vlm.Client {
+func buildMermaidValidator(cfg *config.Config) mdpolish.MermaidSyntaxValidator {
+	mode := "auto"
+	dir := ""
+	if cfg != nil {
+		mode = cfg.Convert.MermaidValidator
+		dir = cfg.Convert.MermaidValidatorDir
+	}
+	return mdpolish.NewMermaidValidator(mdpolish.MermaidValidatorOptions{
+		Mode:         mode,
+		ValidatorDir: dir,
+	})
+}
+
+func mapMermaidMaxRepairs(n int) int {
+	if n <= 0 {
+		return -1
+	}
+	return n
+}
+
+func buildVLMClient(cfg *config.Config, cacheDirOverride string, maxGlobal int, validator mdpolish.MermaidSyntaxValidator) *vlm.Client {
 	if cfg == nil || !cfg.VLM.IsConfigured() {
 		return nil
 	}
@@ -51,6 +73,20 @@ func buildVLMClient(cfg *config.Config, cacheDirOverride string, maxGlobal int) 
 	if globalConc <= 0 {
 		globalConc = cfg.VLM.MaxConcurrency
 	}
+	var resultValidator func(*vlm.VLMResult) (bool, string)
+	if validator != nil {
+		resultValidator = func(r *vlm.VLMResult) (bool, string) {
+			if r == nil || r.RecommendedSkip || strings.TrimSpace(r.MermaidCode) == "" {
+				return true, ""
+			}
+			if r.Category == vlm.CategoryTableShot || r.Category == vlm.CategoryCodeShot || r.Category == vlm.CategoryUIOrDecorative {
+				return true, ""
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			return validator.Validate(ctx, mdpolish.SanitizeMermaid(r.MermaidCode))
+		}
+	}
 	return vlm.NewClient(vlm.ClientConfig{
 		BaseURL:              cfg.VLM.BaseURL,
 		APIKey:               cfg.VLM.APIKey,
@@ -63,6 +99,7 @@ func buildVLMClient(cfg *config.Config, cacheDirOverride string, maxGlobal int) 
 		ExtraSystemPrompt:    cfg.VLM.ExtraSystemPrompt,
 		MaxGlobalConcurrency: globalConc,
 		CacheDir:             cacheDir,
+		ResultValidator:      resultValidator,
 	})
 }
 

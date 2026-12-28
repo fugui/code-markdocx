@@ -56,11 +56,13 @@ func ApplyKeepPolicy(states []*ImageState, policy KeepPolicy, noVLM bool) int {
 		case KeepPolicyAll:
 			shouldKeep = true
 		case KeepPolicyAuto:
-			hasStructured := strings.TrimSpace(st.MermaidCode) != "" ||
+			hasStructured := (strings.TrimSpace(st.MermaidCode) != "" && strings.TrimSpace(st.MermaidError) == "") ||
 				(st.Category == vlm.CategoryTableShot && strings.TrimSpace(st.MarkdownTable) != "") ||
 				(st.Category == vlm.CategoryCodeShot && strings.TrimSpace(st.CodeContent) != "")
 			switch {
 			case st.Status == StatusFailed:
+				shouldKeep = true
+			case strings.TrimSpace(st.MermaidError) != "" && !hasStructured:
 				shouldKeep = true
 			case st.Confidence == vlm.ConfidenceLow && !hasStructured:
 				shouldKeep = true

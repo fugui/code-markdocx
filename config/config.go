@@ -91,6 +91,9 @@ type ConvertConfig struct {
 	ZipMaxFiles         int          `yaml:"zip_max_files"`
 	ZipMaxSingleEntryMB int          `yaml:"zip_max_single_entry_mb"`
 	ZipMaxTotalMB       int          `yaml:"zip_max_total_mb"`
+	MermaidValidator    string       `yaml:"mermaid_validator"`     // auto | node | go
+	MermaidValidatorDir string       `yaml:"mermaid_validator_dir"` // optional dir containing node_modules/mermaid
+	MermaidMaxRepairs   int          `yaml:"mermaid_max_repairs"`   // max automatic VLM RepairImage attempts (default 2, 0 disables)
 }
 
 type BatchConfig struct {
@@ -209,6 +212,8 @@ func DefaultConfig() *Config {
 			ZipMaxFiles:         2000,
 			ZipMaxSingleEntryMB: 50,
 			ZipMaxTotalMB:       200,
+			MermaidValidator:    "auto",
+			MermaidMaxRepairs:   2,
 		},
 		Batch: BatchConfig{
 			Workers:      2,
@@ -356,6 +361,12 @@ func applyDefaults(cfg *Config) {
 	}
 	if cfg.Convert.ZipMaxTotalMB <= 0 {
 		cfg.Convert.ZipMaxTotalMB = def.Convert.ZipMaxTotalMB
+	}
+	if strings.TrimSpace(cfg.Convert.MermaidValidator) == "" {
+		cfg.Convert.MermaidValidator = def.Convert.MermaidValidator
+	}
+	if cfg.Convert.MermaidMaxRepairs < 0 {
+		cfg.Convert.MermaidMaxRepairs = 0
 	}
 	if cfg.Batch.Workers <= 0 {
 		cfg.Batch.Workers = def.Batch.Workers

@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -389,7 +390,7 @@ func verifyMarkdownContent(filePath, content string, cfg *RuleConfig) FileReport
 	}
 
 	// Mermaid syntax check
-	for _, iss := range mdpolish.ValidateMarkdownMermaidBlocks(body) {
+	for _, iss := range mdpolish.ValidateMarkdownMermaidBlocksWithValidator(context.Background(), body, cfg.MermaidValidator) {
 		fr.Warnings = append(fr.Warnings, Finding{
 			Rule:    "V-MERMAID-SYNTAX",
 			Line:    bodyStartLine + iss.Line,

@@ -124,7 +124,11 @@ func RunConvert(args []string) int {
 		targetMD = strings.TrimSuffix(inputPath, ext) + ".md"
 	}
 
-	var vlmClient = buildVLMClient(cfg, *cacheDir, 0)
+	mermaidValidator := buildMermaidValidator(cfg)
+	defer mermaidValidator.Close()
+	rules.MermaidValidator = mermaidValidator
+
+	var vlmClient = buildVLMClient(cfg, *cacheDir, 0, mermaidValidator)
 	if *noVLM {
 		vlmClient = nil
 	}
@@ -164,6 +168,8 @@ func RunConvert(args []string) int {
 		VLMClient:          vlmClient,
 		VLMModel:           cfg.VLM.Model,
 		VLMConcurrency:     cfg.VLM.MaxConcurrency,
+		MermaidValidator:   mermaidValidator,
+		MermaidMaxRepairs:  mapMermaidMaxRepairs(cfg.Convert.MermaidMaxRepairs),
 		Redact:             effRedact,
 		Rules:              rules,
 		WithFrontmatter:    *withFM,

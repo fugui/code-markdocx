@@ -41,6 +41,7 @@ type ImageState struct {
 	Category          vlm.DiagramCategory `json:"category,omitempty"`
 	DiagramType       vlm.DiagramType     `json:"diagram_type,omitempty"`
 	MermaidCode       string              `json:"mermaid_code,omitempty"`
+	MermaidError      string              `json:"mermaid_error,omitempty"`
 	MarkdownTable     string              `json:"markdown_table,omitempty"`
 	CodeLanguage      string              `json:"code_language,omitempty"`
 	CodeContent       string              `json:"code_content,omitempty"`
@@ -194,6 +195,9 @@ func IsUnconvertedToStructured(st *ImageState) bool {
 	}
 	hasTable := st.Category == vlm.CategoryTableShot && strings.TrimSpace(st.MarkdownTable) != ""
 	hasCode := st.Category == vlm.CategoryCodeShot && strings.TrimSpace(st.CodeContent) != ""
+	if !hasTable && !hasCode && strings.TrimSpace(st.MermaidError) != "" {
+		return true
+	}
 	return strings.TrimSpace(st.MermaidCode) == "" && !hasTable && !hasCode
 }
 
@@ -267,7 +271,16 @@ func renderImageBlock(st *ImageState) string {
 			parts = append(parts, "> [界面/辅助图示] "+sum)
 		}
 	default:
-		if code := strings.TrimSpace(st.MermaidCode); code != "" {
+		if merr := strings.TrimSpace(st.MermaidError); merr != "" {
+			label := strings.TrimSpace(st.Caption)
+			if label == "" {
+				label = strings.TrimSpace(st.OrigFilename)
+			}
+			if label == "" {
+				label = st.ImageID
+			}
+			parts = append(parts, fmt.Sprintf("> [Mermaid 语法校验未通过: %s] %s（已拦截坏图落盘，请人工修正或切换引用原图）", label, merr))
+		} else if code := strings.TrimSpace(st.MermaidCode); code != "" {
 			parts = append(parts, "```mermaid\n"+code+"\n```")
 		}
 		if sum := strings.TrimSpace(st.Summary); sum != "" {

@@ -47,6 +47,10 @@ func RunVerify(args []string) int {
 		cfg.MaxBytes = cfgFile.Convert.RefDocMaxBytes
 	}
 
+	mermaidValidator := buildMermaidValidator(cfgFile)
+	defer mermaidValidator.Close()
+	cfg.MermaidValidator = mermaidValidator
+
 	effFailOn := cfgFile.Verify.FailOn
 	if flagVisited(fs, "fail-on") {
 		effFailOn = *failOn

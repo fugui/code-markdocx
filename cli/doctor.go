@@ -12,6 +12,7 @@ import (
 
 	"code-markdocx/pkg/batch"
 	"code-markdocx/pkg/imgprep"
+	"code-markdocx/pkg/mdpolish"
 	"code-markdocx/pkg/pathutil"
 )
 
@@ -40,7 +41,7 @@ func RunDoctor(args []string) int {
 	} else if !cfg.VLM.IsConfigured() {
 		fmt.Println("[WARN] vlm: 未配置有效 base_url/api_key/model")
 	} else {
-		client := buildVLMClient(cfg, "", 1)
+		client := buildVLMClient(cfg, "", 1, nil)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		err := client.Ping(ctx)
 		cancel()
@@ -57,6 +58,20 @@ func RunDoctor(args []string) int {
 		fmt.Printf("[OK]   soffice: %s\n", soffice)
 	} else {
 		fmt.Println("[WARN] soffice: 未检测到（EMF/WMF 矢量图与 .doc/.xls 预转换不可用）")
+	}
+
+	// 2.5. Mermaid syntax validator probe
+	if nodeBin, valDir, ok := mdpolish.DetectNodeMermaidEnv("", cfg.Convert.MermaidValidatorDir); ok && cfg.Convert.MermaidValidator != "go" {
+		mv := buildMermaidValidator(cfg)
+		vOK, vErr := mv.Validate(context.Background(), "flowchart TD\n  A[\"ok\"] --> B[\"done\"]")
+		_ = mv.Close()
+		if vOK {
+			fmt.Printf("[OK]   mermaid_validator: node-mermaid (node=%s, dir=%s)\n", nodeBin, valDir)
+		} else {
+			fmt.Printf("[WARN] mermaid_validator: node-mermaid 探测异常 (%s)，将回退内置 Go 校验\n", vErr)
+		}
+	} else {
+		fmt.Println("[WARN] mermaid_validator: go-builtin（未检测到 Node/mermaid，使用内置 Go 规则校验）")
 	}
 
 	// 3. Output directory writability probe

@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 
+	"code-markdocx/pkg/mdpolish"
 	"code-markdocx/pkg/nameutil"
 	"gopkg.in/yaml.v3"
 )
@@ -27,19 +28,20 @@ type RuleDef struct {
 
 // RuleConfig holds gate verification and redaction rules loaded from rules.yaml (or defaults).
 type RuleConfig struct {
-	Allowlist              []string        `yaml:"allowlist"`
-	BinaryExtensions       []string        `yaml:"binary_extensions"`
-	RequiredFrontmatter    []string        `yaml:"required_frontmatter"`
-	AllowedStatuses        []string        `yaml:"allowed_statuses"`
-	FailOnRedactedCritical bool            `yaml:"fail_on_redacted_critical"`
-	RequireFrontmatter     *bool           `yaml:"require_frontmatter"`
-	CheckEmptySections     *bool           `yaml:"check_empty_sections"`
-	MaxBytes               int64           `yaml:"max_bytes"`
-	MaxBytesExplicit       bool            `yaml:"-"`
-	MaxHTMLTableLineBytes  int             `yaml:"max_html_table_line_bytes"`
-	LowConfidenceRatioWarn float64         `yaml:"low_confidence_ratio_warn"`
-	VersionRules           []nameutil.Rule `yaml:"version_rules,omitempty"`
-	Rules                  []RuleDef       `yaml:"rules"`
+	Allowlist              []string                        `yaml:"allowlist"`
+	BinaryExtensions       []string                        `yaml:"binary_extensions"`
+	RequiredFrontmatter    []string                        `yaml:"required_frontmatter"`
+	AllowedStatuses        []string                        `yaml:"allowed_statuses"`
+	FailOnRedactedCritical bool                            `yaml:"fail_on_redacted_critical"`
+	RequireFrontmatter     *bool                           `yaml:"require_frontmatter"`
+	CheckEmptySections     *bool                           `yaml:"check_empty_sections"`
+	MaxBytes               int64                           `yaml:"max_bytes"`
+	MaxBytesExplicit       bool                            `yaml:"-"`
+	MaxHTMLTableLineBytes  int                             `yaml:"max_html_table_line_bytes"`
+	LowConfidenceRatioWarn float64                         `yaml:"low_confidence_ratio_warn"`
+	VersionRules           []nameutil.Rule                 `yaml:"version_rules,omitempty"`
+	Rules                  []RuleDef                       `yaml:"rules"`
+	MermaidValidator       mdpolish.MermaidSyntaxValidator `yaml:"-"`
 
 	compiledRules     []compiledRule
 	compiledAllowlist []*regexp.Regexp

@@ -32,23 +32,68 @@ import (
 )
 
 type Handlers struct {
-	cfg       *config.Config
-	store     *JobStore
-	vlmClient *vlm.Client
-	db        *gorm.DB
+	cfg              *config.Config
+	store            *JobStore
+	vlmClient        *vlm.Client
+	db               *gorm.DB
+	mermaidValidator mdpolish.MermaidSyntaxValidator
+	ownsValidator    bool
 }
 
 func NewHandlers(cfg *config.Config, store *JobStore, vlmClient *vlm.Client) *Handlers {
+	mode := "auto"
+	dir := ""
+	if cfg != nil {
+		mode = cfg.Convert.MermaidValidator
+		dir = cfg.Convert.MermaidValidatorDir
+	}
 	return &Handlers{
 		cfg:       cfg,
 		store:     store,
 		vlmClient: vlmClient,
+		mermaidValidator: mdpolish.NewMermaidValidator(mdpolish.MermaidValidatorOptions{
+			Mode:         mode,
+			ValidatorDir: dir,
+		}),
+		ownsValidator: true,
 	}
 }
 
 func (h *Handlers) WithDB(db *gorm.DB) *Handlers {
 	h.db = db
 	return h
+}
+
+// WithMermaidValidator overrides the Mermaid syntax validator (useful for tests or shared ownership).
+func (h *Handlers) WithMermaidValidator(v mdpolish.MermaidSyntaxValidator) *Handlers {
+	if h.ownsValidator && h.mermaidValidator != nil {
+		_ = h.mermaidValidator.Close()
+	}
+	h.mermaidValidator = v
+	h.ownsValidator = false
+	return h
+}
+
+// Close releases any owned Mermaid validator runtime (e.g. Node subprocess).
+func (h *Handlers) Close() error {
+	if h != nil && h.ownsValidator && h.mermaidValidator != nil {
+		return h.mermaidValidator.Close()
+	}
+	return nil
+}
+
+func (h *Handlers) mermaidValidatorBackend() string {
+	if h != nil && h.mermaidValidator != nil {
+		return h.mermaidValidator.Backend()
+	}
+	return mdpolish.MermaidBackendGo
+}
+
+func (h *Handlers) validateMermaid(ctx context.Context, code string) (bool, string) {
+	if h != nil && h.mermaidValidator != nil {
+		return h.mermaidValidator.Validate(ctx, code)
+	}
+	return mdpolish.ValidateMermaid(code)
 }
 
 func RegisterRoutes(r *gin.Engine, h *Handlers) {
@@ -92,6 +137,7 @@ func (h *Handlers) Health(c *gin.Context) {
 		"full_version":            info.Full,
 		"vlm_configured":          h.cfg.VLM.IsConfigured(),
 		"vlm_model":               h.cfg.VLM.Model,
+		"mermaid_validator":       h.mermaidValidatorBackend(),
 		"soffice_available":       imgprep.DetectSoffice(h.cfg.Convert.SofficePath) != "",
 		"max_upload_mb":           h.cfg.Server.MaxUploadMB,
 		"ref_doc_max_bytes":       h.cfg.Convert.RefDocMaxBytes,
@@ -349,7 +395,21 @@ func (h *Handlers) prepare(docxBytes []byte, opts JobOptions, glossary, workDir 
 func (h *Handlers) runBatchVLM(ctx context.Context, run *conversionRun, batch batchInputs) {
 	inputs, codeTasks, layoutChunks := batch.images, batch.code, batch.layout
 	if len(inputs) > 0 {
+		inputByID := make(map[string]vlm.ConvertImageInput, len(inputs))
+		for _, in := range inputs {
+			inputByID[in.ImageID] = in
+		}
 		vlm.ProcessBatch(ctx, h.vlmClient, inputs, h.cfg.VLM.MaxConcurrency, func(prog vlm.BatchProgress) {
+			var outcome mdpolish.MermaidRepairOutcome
+			hasOutcome := false
+			if prog.Err == nil && prog.Result != nil {
+				outcome = mdpolish.ValidateAndRepairMermaid(ctx, inputByID[prog.ImageID], prog.Result, mdpolish.MermaidRepairOptions{
+					VLMClient:         h.vlmClient,
+					Validator:         h.mermaidValidator,
+					MaxRepairAttempts: h.cfg.Convert.MermaidMaxRepairs,
+				})
+				hasOutcome = true
+			}
 			run.update(false, prog.Err != nil || prog.Result == nil, func(job *Job) {
 				job.ProgressDone = max(job.ProgressDone, prog.Done)
 				st := job.Images[prog.ImageID]
@@ -359,6 +419,16 @@ func (h *Handlers) runBatchVLM(ctx context.Context, run *conversionRun, batch ba
 				if prog.Err != nil {
 					st.Status = mdpolish.StatusFailed
 					st.Error = prog.Err.Error()
+				} else if hasOutcome {
+					applyVLMResult(st, outcome.Result)
+					if outcome.Valid {
+						st.MermaidError = ""
+					} else {
+						st.MermaidError = outcome.Error
+						st.Confidence = vlm.ConfidenceLow
+						log.Printf("[code-markdocx] Mermaid 校验未通过: job=%s img=%s backend=%s repairs=%d err=%q",
+							job.ID, st.ImageID, outcome.ValidatorUsed, outcome.RepairAttempts, outcome.Error)
+					}
 				} else {
 					applyVLMResult(st, prog.Result)
 				}
@@ -569,6 +639,34 @@ func (h *Handlers) PatchImage(c *gin.Context) {
 		}
 	}
 
+	// Pre-validate Mermaid outside the store mutex to avoid blocking concurrent job reads.
+	shouldUpdateMermaidErr := false
+	patchedMermaidErr := ""
+	if req.MermaidCode != nil || req.Category != nil {
+		_, prevState, _, snapErr := h.store.SnapshotImageForRetry(ownerID, jobID, imgID)
+		if snapErr != nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "任务或图片不存在"})
+			return
+		}
+		effCategory := prevState.Category
+		if req.Category != nil {
+			effCategory = *req.Category
+		}
+		effCode := prevState.MermaidCode
+		if req.MermaidCode != nil {
+			effCode = *req.MermaidCode
+		}
+		shouldUpdateMermaidErr = true
+		if effCategory != vlm.CategoryTableShot &&
+			effCategory != vlm.CategoryCodeShot &&
+			effCategory != vlm.CategoryUIOrDecorative &&
+			strings.TrimSpace(effCode) != "" {
+			if valid, reason := h.validateMermaid(c.Request.Context(), effCode); !valid {
+				patchedMermaidErr = reason
+			}
+		}
+	}
+
 	st, md, preflight, err := h.store.UpdateImage(ownerID, jobID, imgID, func(st *mdpolish.ImageState) {
 		if req.Category != nil {
 			st.Category = *req.Category
@@ -578,6 +676,9 @@ func (h *Handlers) PatchImage(c *gin.Context) {
 		}
 		if req.MermaidCode != nil {
 			st.MermaidCode = *req.MermaidCode
+		}
+		if shouldUpdateMermaidErr {
+			st.MermaidError = patchedMermaidErr
 		}
 		if req.MarkdownTable != nil {
 			st.MarkdownTable = *req.MarkdownTable
@@ -807,8 +908,24 @@ func (h *Handlers) RetryImage(c *gin.Context) {
 		return
 	}
 
+	retryMaxRepairs := h.cfg.Convert.MermaidMaxRepairs
+	if retryMaxRepairs > 1 {
+		retryMaxRepairs = 1
+	}
+	outcome := mdpolish.ValidateAndRepairMermaid(ctx, convInput, res, mdpolish.MermaidRepairOptions{
+		VLMClient:         h.vlmClient,
+		Validator:         h.mermaidValidator,
+		MaxRepairAttempts: retryMaxRepairs,
+	})
+
 	st, md, preflight, err := h.store.UpdateImage(ownerID, jobID, imgID, func(st *mdpolish.ImageState) {
-		applyVLMResult(st, res)
+		applyVLMResult(st, outcome.Result)
+		if outcome.Valid {
+			st.MermaidError = ""
+		} else {
+			st.MermaidError = outcome.Error
+			st.Confidence = vlm.ConfidenceLow
+		}
 		st.KeepOriginal = false
 		// User explicitly requested retry, so don't auto-skip even if VLM suggested skip.
 		if st.Skipped {

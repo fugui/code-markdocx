@@ -138,7 +138,9 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({ routePrefix }) => 
         }
         const res = await validateMermaidSyntax(code);
         if (!res.valid) {
-          next[img.image_id] = res.error || 'Mermaid 语法解析失败';
+          next[img.image_id] = res.error || img.mermaid_error || 'Mermaid 语法解析失败';
+        } else if (img.mermaid_error && img.mermaid_error.trim()) {
+          next[img.image_id] = img.mermaid_error.trim();
         }
       }
       if (!cancelled) {

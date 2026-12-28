@@ -146,3 +146,29 @@ func TestLoadConfigStrictMissingErrors(t *testing.T) {
 		t.Fatalf("expected error from LoadConfigStrict for missing file")
 	}
 }
+
+func TestMermaidValidatorConfigDefaultsAndExplicitZero(t *testing.T) {
+	def := DefaultConfig()
+	if def.Convert.MermaidValidator != "auto" || def.Convert.MermaidMaxRepairs != 2 {
+		t.Fatalf("unexpected mermaid defaults: validator=%q max_repairs=%d", def.Convert.MermaidValidator, def.Convert.MermaidMaxRepairs)
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	content := `
+convert:
+  mermaid_validator: "go"
+  mermaid_validator_dir: "/opt/mermaid-validator"
+  mermaid_max_repairs: 0
+`
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Convert.MermaidValidator != "go" || cfg.Convert.MermaidValidatorDir != "/opt/mermaid-validator" || cfg.Convert.MermaidMaxRepairs != 0 {
+		t.Fatalf("expected explicit zero and go mode preserved, got %+v", cfg.Convert)
+	}
+}

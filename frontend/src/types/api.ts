@@ -30,6 +30,7 @@ export interface HealthInfo {
   version: string;
   vlm_configured: boolean;
   vlm_model: string;
+  mermaid_validator?: string;
   soffice_available: boolean;
   max_upload_mb: number;
   ref_doc_max_bytes: number;
@@ -85,6 +86,7 @@ export interface ImageState {
   category?: DiagramCategory;
   diagram_type?: DiagramType;
   mermaid_code?: string;
+  mermaid_error?: string;
   markdown_table?: string;
   code_language?: string;
   code_content?: string;

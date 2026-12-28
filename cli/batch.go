@@ -140,7 +140,11 @@ func RunBatch(args []string) int {
 		}
 	}
 
-	vlmClient := buildVLMClient(cfg, *cacheDir, *globalConc)
+	mermaidValidator := buildMermaidValidator(cfg)
+	defer mermaidValidator.Close()
+	rules.MermaidValidator = mermaidValidator
+
+	vlmClient := buildVLMClient(cfg, *cacheDir, *globalConc, mermaidValidator)
 	if *noVLM {
 		vlmClient = nil
 	}
@@ -182,6 +186,8 @@ func RunBatch(args []string) int {
 			VLMClient:          vlmClient,
 			VLMModel:           cfg.VLM.Model,
 			VLMConcurrency:     cfg.VLM.MaxConcurrency,
+			MermaidValidator:   mermaidValidator,
+			MermaidMaxRepairs:  mapMermaidMaxRepairs(cfg.Convert.MermaidMaxRepairs),
 			Redact:             effRedact,
 			Rules:              rules,
 			WithFrontmatter:    *withFM,

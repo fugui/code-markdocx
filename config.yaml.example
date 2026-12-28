@@ -64,6 +64,9 @@ convert:
   zip_max_files: 2000                   # OOXML Zip 最大条目数
   zip_max_single_entry_mb: 50           # OOXML 单条目解压上限 (MB)
   zip_max_total_mb: 200                 # OOXML 总解压上限 (MB)
+  mermaid_validator: "auto"             # Mermaid 语法校验后端: auto (优先轻量 Node mermaid.parse，无环境自动回退 Go) | node | go
+  mermaid_validator_dir: ""             # 可选：含 node_modules/mermaid 的目录（留空自动探测）
+  mermaid_max_repairs: 2                # Mermaid 语法校验失败时自动调用 VLM RepairImage 的最大次数（0 表示禁用）
 
 # ── CLI 批处理、xlsx、Frontmatter 与门禁配置 ──
 batch:

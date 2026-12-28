@@ -25,6 +25,7 @@ type ClientConfig struct {
 	ExtraSystemPrompt    string
 	MaxGlobalConcurrency int
 	CacheDir             string
+	ResultValidator      func(*VLMResult) (bool, string)
 }
 
 type Client struct {
@@ -60,16 +61,41 @@ func (c *Client) ConvertImage(ctx context.Context, in ConvertImageInput) (*VLMRe
 	if c.cache != nil && len(in.ImageBytes) > 0 {
 		key := ComputeCacheKey(in.ImageBytes, c.cfg.Model, in.GlossaryHints, c.cfg.ExtraSystemPrompt)
 		if cached, ok := c.cache.Get(key); ok {
-			return cached, nil
+			if c.cfg.ResultValidator == nil {
+				return cached, nil
+			}
+			if valid, _ := c.cfg.ResultValidator(cached); valid {
+				return cached, nil
+			}
+			// Cached entry failed validation; treat as cache miss and re-query VLM to self-heal.
 		}
 		res, err := c.callVision(ctx, in, BuildImageUserPrompt(in))
 		if err != nil {
 			return nil, err
 		}
-		_ = c.cache.Put(key, res)
+		if c.cfg.ResultValidator == nil {
+			_ = c.cache.Put(key, res)
+		} else if valid, _ := c.cfg.ResultValidator(res); valid {
+			_ = c.cache.Put(key, res)
+		}
 		return res, nil
 	}
 	return c.callVision(ctx, in, BuildImageUserPrompt(in))
+}
+
+// PutCache stores a validated VLMResult into the disk cache if caching is enabled
+// and the result passes ResultValidator (when configured).
+func (c *Client) PutCache(in ConvertImageInput, res *VLMResult) {
+	if c == nil || c.cache == nil || res == nil || len(in.ImageBytes) == 0 {
+		return
+	}
+	if c.cfg.ResultValidator != nil {
+		if valid, _ := c.cfg.ResultValidator(res); !valid {
+			return
+		}
+	}
+	key := ComputeCacheKey(in.ImageBytes, c.cfg.Model, in.GlossaryHints, c.cfg.ExtraSystemPrompt)
+	_ = c.cache.Put(key, res)
 }
 
 func (c *Client) RepairImage(ctx context.Context, in RepairImageInput) (*VLMResult, error) {

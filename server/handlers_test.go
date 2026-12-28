@@ -14,12 +14,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"code-common/backend/testdb"
 	"code-markdocx/config"
 	"code-markdocx/models"
+	"code-markdocx/pkg/mdpolish"
 	"code-markdocx/pkg/vlm"
 	"code-markdocx/server"
 
@@ -728,5 +730,139 @@ func TestLayoutPolishAndRevertFlow(t *testing.T) {
 	_ = json.Unmarshal(polRec.Body.Bytes(), &polResp)
 	if !polResp.LayoutPolished || polResp.AppliedOps != 2 || !strings.Contains(polResp.Markdown, "## 设计目标") {
 		t.Fatalf("unexpected manual polish response: %+v", polResp)
+	}
+}
+
+func TestWebMermaidValidationAutoRepairAndFallback(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	var calls atomic.Int32
+	var alwaysInvalid atomic.Bool
+	vlmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		content := `{"category":"uml_diagram","diagram_type":"flowchart","mermaid_code":"badHeader\nA[open","summary":"架构摘要","confidence":"high"}`
+		if !alwaysInvalid.Load() && n >= 2 {
+			content = `{"category":"uml_diagram","diagram_type":"flowchart","mermaid_code":"flowchart TD\n  A[\"网关 (v1)\"] --> B[\"认证\"]","summary":"修复后摘要","confidence":"high"}`
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]string{"content": content}},
+			},
+		})
+	}))
+	defer vlmSrv.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.Auth.JWTSecret = "test-handler-secret"
+	cfg.Storage.DataDir = t.TempDir()
+	cfg.VLM.BaseURL = vlmSrv.URL
+	cfg.VLM.APIKey = "sk-mock"
+	cfg.VLM.Model = "mock-vl"
+	cfg.Convert.MermaidValidator = "go"
+	cfg.Convert.MermaidMaxRepairs = 2
+
+	store := newTestStore(t, cfg.Storage.DataDir)
+	defer store.Close()
+
+	vlmClient := vlm.NewClient(vlm.ClientConfig{
+		BaseURL: cfg.VLM.BaseURL,
+		APIKey:  cfg.VLM.APIKey,
+		Model:   cfg.VLM.Model,
+		Timeout: 5 * time.Second,
+	})
+
+	h := server.NewHandlers(cfg, store, vlmClient)
+	defer func() { _ = h.Close() }()
+	r := gin.New()
+	server.RegisterRoutes(r, h)
+	tok := signTestJWT(t, cfg.Auth.JWTSecret, 105, "mermaid", "m@example.com", "MermaidTester", []string{"user"}, time.Hour)
+
+	uploadAndWait := func(extra map[string]string) server.JobDetail {
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		fw, _ := mw.CreateFormFile("file", "diag.docx")
+		_, _ = fw.Write(buildIntegrationDocx(t))
+		for k, v := range extra {
+			_ = mw.WriteField(k, v)
+		}
+		_ = mw.Close()
+		req := httptest.NewRequest(http.MethodPost, "/api/jobs", &body)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		rec := serveAuthed(r, tok, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("upload failed: %d %s", rec.Code, rec.Body.String())
+		}
+		var created server.JobDetail
+		if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 60; i++ {
+			getRec := serveAuthed(r, tok, httptest.NewRequest(http.MethodGet, "/api/jobs/"+created.ID, nil))
+			var detail server.JobDetail
+			_ = json.Unmarshal(getRec.Body.Bytes(), &detail)
+			if detail.Status == server.JobDone || detail.Status == server.JobFailed {
+				return detail
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("job %s did not finish in time", created.ID)
+		return server.JobDetail{}
+	}
+
+	// 1. Health reports mermaid_validator backend
+	healthRec := serveAuthed(r, tok, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+	if !strings.Contains(healthRec.Body.String(), `"mermaid_validator":"`+mdpolish.MermaidBackendGo+`"`) {
+		t.Fatalf("expected mermaid_validator in health, got %s", healthRec.Body.String())
+	}
+
+	// 2. Auto-repair succeeds on first repair attempt
+	job1 := uploadAndWait(nil)
+	if calls.Load() != 2 {
+		t.Fatalf("expected 2 VLM calls (initial + 1 auto-repair), got %d", calls.Load())
+	}
+	if job1.Images[0].MermaidError != "" || !strings.Contains(job1.Markdown, "```mermaid") {
+		t.Fatalf("expected valid repaired mermaid in job1, img=%+v md=%s", job1.Images[0], job1.Markdown)
+	}
+
+	// 3. Exhausted with keep_unconverted_originals=true -> downgrades to original image
+	alwaysInvalid.Store(true)
+	calls.Store(0)
+	job2 := uploadAndWait(map[string]string{"keep_unconverted_originals": "true"})
+	if calls.Load() != 3 {
+		t.Fatalf("expected 3 VLM calls (initial + 2 auto-repairs), got %d", calls.Load())
+	}
+	if !job2.Images[0].KeepOriginal || job2.Images[0].MermaidError == "" {
+		t.Fatalf("expected KeepOriginal=true with MermaidError preserved, got %+v", job2.Images[0])
+	}
+	if strings.Contains(job2.Markdown, "```mermaid") || !strings.Contains(job2.Markdown, "(assets/img-001.png)") {
+		t.Fatalf("expected original image link and no invalid mermaid block:\n%s", job2.Markdown)
+	}
+
+	// 4. Exhausted with keep_unconverted_originals=false -> intercepts bad mermaid block, keeps draft for manual edit
+	calls.Store(0)
+	job3 := uploadAndWait(map[string]string{"keep_unconverted_originals": "false"})
+	if job3.Images[0].KeepOriginal || job3.Images[0].MermaidError == "" || job3.Images[0].MermaidCode == "" {
+		t.Fatalf("expected draft code + MermaidError without KeepOriginal, got %+v", job3.Images[0])
+	}
+	if strings.Contains(job3.Markdown, "```mermaid") || !strings.Contains(job3.Markdown, "Mermaid 语法校验未通过") {
+		t.Fatalf("expected invalid mermaid intercepted in markdown:\n%s", job3.Markdown)
+	}
+
+	// 5. PatchImage fixing syntax clears MermaidError and restores ```mermaid
+	patchReq := httptest.NewRequest(http.MethodPatch, "/api/jobs/"+job3.ID+"/images/img-001", strings.NewReader(`{"mermaid_code":"flowchart TD\n  A --> B"}`))
+	patchReq.Header.Set("Content-Type", "application/json")
+	patchRec := serveAuthed(r, tok, patchReq)
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("patch failed: %d %s", patchRec.Code, patchRec.Body.String())
+	}
+	var patchResp struct {
+		Image    mdpolish.ImageState `json:"image"`
+		Markdown string              `json:"markdown"`
+	}
+	if err := json.Unmarshal(patchRec.Body.Bytes(), &patchResp); err != nil {
+		t.Fatal(err)
+	}
+	if patchResp.Image.MermaidError != "" || !strings.Contains(patchResp.Markdown, "```mermaid") {
+		t.Fatalf("expected patch to clear MermaidError and render block, got img=%+v md=%s", patchResp.Image, patchResp.Markdown)
 	}
 }

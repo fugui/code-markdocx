@@ -57,6 +57,8 @@ type SingleConvertOptions struct {
 	VLMClient          *vlm.Client
 	VLMModel           string
 	VLMConcurrency     int
+	MermaidValidator   mdpolish.MermaidSyntaxValidator
+	MermaidMaxRepairs  int // 0 defaults to mdpolish.DefaultMermaidMaxRepairs (2); <0 disables auto-repair
 	Redact             bool
 	Rules              *gate.RuleConfig
 	WithFrontmatter    bool
@@ -277,38 +279,48 @@ func ConvertSingle(ctx context.Context, opts SingleConvertOptions) (*SingleConve
 				applyVLMResult(st, prog.Result)
 			})
 
-			// Validate generated Mermaid blocks; auto-attempt 1 RepairImage call per invalid diagram.
+			// Sanitize, validate, and auto-repair generated Mermaid blocks before persistence.
+			maxRepairs := opts.MermaidMaxRepairs
+			if maxRepairs == 0 {
+				maxRepairs = mdpolish.DefaultMermaidMaxRepairs
+			} else if maxRepairs < 0 {
+				maxRepairs = 0
+			}
 			for _, st := range orderedStates {
 				if st.Status != mdpolish.StatusDone || strings.TrimSpace(st.MermaidCode) == "" {
 					continue
 				}
-				ok, reason := mdpolish.ValidateMermaid(st.MermaidCode)
-				if ok {
+				if st.Category == vlm.CategoryTableShot || st.Category == vlm.CategoryCodeShot || st.Category == vlm.CategoryUIOrDecorative {
 					continue
 				}
-				in, hasIn := inputByID[st.ImageID]
-				if hasIn {
-					repaired, rerr := opts.VLMClient.RepairImage(ctx, vlm.RepairImageInput{
-						ConvertImageInput: in,
-						PreviousResult: &vlm.VLMResult{
-							Category:    st.Category,
-							DiagramType: st.DiagramType,
-							MermaidCode: st.MermaidCode,
-							Summary:     st.Summary,
-							Confidence:  st.Confidence,
-						},
-						MermaidError: reason,
-					})
-					if rerr == nil && repaired != nil {
-						if ok2, _ := mdpolish.ValidateMermaid(repaired.MermaidCode); ok2 {
-							applyVLMResult(st, repaired)
-							continue
-						}
-					}
+				in := inputByID[st.ImageID]
+				outcome := mdpolish.ValidateAndRepairMermaid(ctx, in, &vlm.VLMResult{
+					Category:      st.Category,
+					DiagramType:   st.DiagramType,
+					MermaidCode:   st.MermaidCode,
+					MarkdownTable: st.MarkdownTable,
+					CodeLanguage:  st.CodeLanguage,
+					CodeContent:   st.CodeContent,
+					Summary:       st.Summary,
+					Confidence:    st.Confidence,
+					Notes:         st.Notes,
+				}, mdpolish.MermaidRepairOptions{
+					VLMClient:         opts.VLMClient,
+					Validator:         opts.MermaidValidator,
+					MaxRepairAttempts: maxRepairs,
+				})
+				if outcome.Valid {
+					applyVLMResult(st, outcome.Result)
+					st.MermaidError = ""
+					continue
 				}
 				// Still invalid after repair: clear Mermaid and downgrade to KeepOriginal if auto/all.
-				res.Warnings = append(res.Warnings, fmt.Sprintf("图片 %s Mermaid 语法校验失败（%s），已降级保留原图", st.ImageID, reason))
+				res.Warnings = append(res.Warnings, fmt.Sprintf(
+					"图片 %s Mermaid 语法校验失败（后端=%s，已自动修复 %d 次：%s），已降级保留原图",
+					st.ImageID, outcome.ValidatorUsed, outcome.RepairAttempts, outcome.Error,
+				))
 				st.MermaidCode = ""
+				st.MermaidError = outcome.Error
 				st.Confidence = vlm.ConfidenceLow
 			}
 		}

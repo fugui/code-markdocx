@@ -25,7 +25,10 @@ func BuildSystemPrompt(extraPrompt string) string {
 分类与转换原则：
 1. uml_diagram（标准 UML 时序图/类图/状态图/活动图/ER图/组件流程图）：
    - 必须给出完整可解析的 mermaid_code（优先使用 sequenceDiagram / classDiagram / stateDiagram-v2 / erDiagram / flowchart TD）。
-   - 节点 ID 使用简洁英文或拼音标识符，展示标签中若包含括号 ()、方括号 []、冒号或中文标点，必须用双引号包裹，例如：A["网关服务 (Gateway)"]。
+   - 节点 ID 仅限简洁的 ASCII 字母、数字与下划线；严禁使用 end、subgraph、graph、flowchart、class、style 等 Mermaid 保留字作裸节点 ID（如需要表示结束节点，请用 end_node 或 End）。
+   - 节点展示标签中若包含括号 ()、方括号 []、冒号 :、斜杠 /、空格或中文标点，必须用双引号包裹，例如：A["网关服务 (Gateway)"]；且标签内部禁止嵌套未转义英文双引号。
+   - subgraph 标题若包含中文、空格或特殊字符，必须写成 subgraph sg_id["显示标题"] ... end 的形式，禁止直接写 subgraph 中文 (v1)。
+   - sequenceDiagram 每条消息必须使用合法箭头（->> / -->> / -> / --> / -x / --x）并带冒号与消息内容（例如：A->>B: 请求）；所有块级语句（subgraph / loop / alt / opt / par / critical / rect）必须以 end 正确闭合。
    - 优先沿用“前后正文上下文”中的准确英文类名、接口名与术语。
 2. complex_arch（超密集全景架构图/多层嵌套 Visio 大图，节点 > 18 个）：
    - 不要强行绘制超长容易报错的 Mermaid；将 mermaid_code 控制在 <= 15 个核心子系统/分层节点的高层骨架图（使用 flowchart TB + subgraph）。
@@ -82,7 +85,8 @@ func BuildRepairUserPrompt(in RepairImageInput) string {
 			in.PreviousResult.CodeLanguage, in.PreviousResult.CodeLanguage, in.PreviousResult.CodeContent))
 	}
 	if errMsg := strings.TrimSpace(in.MermaidError); errMsg != "" {
-		b.WriteString(fmt.Sprintf("- Mermaid 语法解析报错（必须修复使 mermaid.parse 通过）：\n%s\n", errMsg))
+		b.WriteString(fmt.Sprintf("- Mermaid 语法解析报错（必须按报错行号彻底修复使 mermaid.parse 通过）：\n%s\n", errMsg))
+		b.WriteString("- 修复策略提示：确保节点 ID 不使用保留字（如 end/subgraph/class），所有含括号/冒号/中文标点的标签与 subgraph 标题都使用双引号包裹；若原图过于复杂导致反复解析失败，请简化为 <= 15 个核心节点的高层 flowchart TB 骨架图以确保语法 100% 合法。\n")
 	}
 	if inst := strings.TrimSpace(in.Instruction); inst != "" {
 		b.WriteString(fmt.Sprintf("- 人工补充指令：\n%s\n", inst))

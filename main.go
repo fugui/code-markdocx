@@ -19,6 +19,7 @@ import (
 	"code-markdocx/cli"
 	"code-markdocx/config"
 	"code-markdocx/models"
+	"code-markdocx/pkg/mdpolish"
 	"code-markdocx/pkg/vlm"
 	"code-markdocx/server"
 
@@ -109,6 +110,13 @@ func main() {
 		log.Fatalf("[%s] 初始化持久化任务存储失败: %v", config.ServiceName, err)
 	}
 
+	mermaidValidator := mdpolish.NewMermaidValidator(mdpolish.MermaidValidatorOptions{
+		Mode:         cfg.Convert.MermaidValidator,
+		ValidatorDir: cfg.Convert.MermaidValidatorDir,
+	})
+	log.Printf("[%s] Mermaid 语法校验后端: %s (max_repairs=%d)",
+		config.ServiceName, mermaidValidator.Backend(), cfg.Convert.MermaidMaxRepairs)
+
 	vlmClient := vlm.NewClient(vlm.ClientConfig{
 		BaseURL:           cfg.VLM.BaseURL,
 		APIKey:            cfg.VLM.APIKey,
@@ -119,8 +127,20 @@ func main() {
 		MaxTokens:         cfg.VLM.MaxTokens,
 		UserAgent:         cfg.VLM.EffectiveUserAgent(),
 		ExtraSystemPrompt: cfg.VLM.ExtraSystemPrompt,
+		CacheDir:          cfg.VLM.CacheDir,
+		ResultValidator: func(r *vlm.VLMResult) (bool, string) {
+			if r == nil || r.RecommendedSkip || strings.TrimSpace(r.MermaidCode) == "" {
+				return true, ""
+			}
+			if r.Category == vlm.CategoryTableShot || r.Category == vlm.CategoryCodeShot || r.Category == vlm.CategoryUIOrDecorative {
+				return true, ""
+			}
+			vctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			return mermaidValidator.Validate(vctx, mdpolish.SanitizeMermaid(r.MermaidCode))
+		},
 	})
-	h := server.NewHandlers(cfg, store, vlmClient).WithDB(db)
+	h := server.NewHandlers(cfg, store, vlmClient).WithDB(db).WithMermaidValidator(mermaidValidator)
 
 	err = commonServer.Run(commonServer.Options{
 		ServiceName:       config.ServiceName,
@@ -153,6 +173,12 @@ func main() {
 		OnShutdown: func(ctx context.Context) {
 			log.Printf("[%s] 收到停机信号，正在停止运行中任务并保存持久化状态...", config.ServiceName)
 			store.Close()
+			if err := h.Close(); err != nil {
+				log.Printf("[%s] 关闭 Mermaid 校验器失败: %v", config.ServiceName, err)
+			}
+			if err := mermaidValidator.Close(); err != nil {
+				log.Printf("[%s] 关闭共享 Mermaid 校验器失败: %v", config.ServiceName, err)
+			}
 			if auditEnabled {
 				if err := commonAudit.Close(ctx); err != nil {
 					log.Printf("[%s] 关闭审计日志队列失败: %v", config.ServiceName, err)

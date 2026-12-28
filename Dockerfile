@@ -33,9 +33,17 @@ EXPOSE 8105
 ENTRYPOINT ["/app/code-markdocx-server"]
 CMD ["-config", "/app/config.yaml"]
 
-# Full image (adds headless LibreOffice Draw + CJK fonts for .emf/.wmf vector diagrams)
+# Lightweight Mermaid parser runtime (no Chromium/Puppeteer) for full image
+FROM node:24-alpine AS mermaid-validator
+WORKDIR /opt/mermaid-validator
+RUN printf '{"name":"mermaid-validator","private":true,"type":"module"}\n' > package.json \
+  && npm install --no-package-lock --omit=dev mermaid@^11.17.2
+
+# Full image (adds headless LibreOffice Draw + CJK fonts + lightweight Node mermaid.parse validator)
 FROM slim AS full
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libreoffice-draw \
     fonts-noto-cjk \
+    nodejs \
   && rm -rf /var/lib/apt/lists/*
+COPY --from=mermaid-validator /opt/mermaid-validator /app/mermaid-validator

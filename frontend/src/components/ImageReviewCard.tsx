@@ -322,6 +322,11 @@ export const ImageReviewCard: React.FC<ImageReviewCardProps> = ({
                 <code className="code-markdocx-original-syntax">
                   {`![${image.caption || image.orig_filename || image.image_id}](assets/${image.asset_filename})`}
                 </code>
+                {image.mermaid_error && (
+                  <p className="code-markdocx-muted">
+                    Mermaid 自动校验修复未通过（{image.mermaid_error}），已自动降级为引用原图；可切换回 Mermaid 模式微调源码。
+                  </p>
+                )}
               </div>
 
               <label className="code-markdocx-field">

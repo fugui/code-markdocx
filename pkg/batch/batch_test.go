@@ -392,3 +392,64 @@ func TestConvertSingleTableImageNoOrphanAsset(t *testing.T) {
 		t.Fatalf("expected clean verify with zero orphans, got %+v err=%v", rep, err)
 	}
 }
+
+func TestConvertSingleInvalidMermaidDowngradesToOriginal(t *testing.T) {
+	dir := t.TempDir()
+	pngData := makeTestPNG(t)
+	inDoc := filepath.Join(dir, "bad_mermaid.docx")
+	outDir := filepath.Join(dir, "out")
+	outMD := filepath.Join(outDir, "bad_mermaid.md")
+	if err := os.WriteFile(inDoc, buildMinimalDocx(t, "架构说明。", pngData), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls atomic.Int32
+	vlmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"category\":\"uml_diagram\",\"diagram_type\":\"flowchart\",\"mermaid_code\":\"badDiag\\nA[unclosed\",\"summary\":\"调用链路摘要\",\"confidence\":\"high\"}"}}]}`))
+	}))
+	defer vlmSrv.Close()
+
+	client := vlm.NewClient(vlm.ClientConfig{
+		BaseURL:  vlmSrv.URL,
+		APIKey:   "k",
+		Model:    "m",
+		Timeout:  3 * time.Second,
+		CacheDir: filepath.Join(dir, "cache"),
+	})
+	res, err := ConvertSingle(context.Background(), SingleConvertOptions{
+		InputPath:        inDoc,
+		OutputPath:       outMD,
+		KeepPolicy:       mdpolish.KeepPolicyAuto,
+		AssetNaming:      imgprep.NamingHash,
+		VLMClient:        client,
+		VLMConcurrency:   1,
+		MermaidValidator: mdpolish.NewMermaidValidator(mdpolish.MermaidValidatorOptions{Mode: "go"}),
+		WithFrontmatter:  true,
+		FMTemplate:       frontmatter.DefaultTemplate(),
+		ConvertedAt:      "2026-12-29",
+	})
+	if err != nil {
+		t.Fatalf("ConvertSingle failed: %v", err)
+	}
+	// 1 initial + 2 default auto-repairs = 3 calls
+	if calls.Load() != 3 {
+		t.Fatalf("expected 3 VLM calls (1 initial + 2 auto-repairs), got %d", calls.Load())
+	}
+	mdBytes, _ := os.ReadFile(outMD)
+	mdStr := string(mdBytes)
+	if strings.Contains(mdStr, "```mermaid") {
+		t.Fatalf("invalid mermaid must not be persisted:\n%s", mdStr)
+	}
+	if !strings.Contains(mdStr, "assets/img-") || !strings.Contains(mdStr, "调用链路摘要") {
+		t.Fatalf("expected downgrade to original image + summary:\n%s", mdStr)
+	}
+	if len(res.Warnings) == 0 {
+		t.Fatalf("expected downgrade warning recorded")
+	}
+	rep, err := gate.VerifyDir(outDir, gate.DefaultRuleConfig())
+	if err != nil || rep.Summary.Errors != 0 || rep.Summary.Warnings != 0 {
+		t.Fatalf("expected clean verify after downgrade, got %+v err=%v", rep, err)
+	}
+}

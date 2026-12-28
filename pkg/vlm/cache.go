@@ -12,7 +12,7 @@ import (
 )
 
 // PromptCacheVersion should be bumped whenever VLM system/user prompt semantics change.
-const PromptCacheVersion = "v1"
+const PromptCacheVersion = "v2"
 
 // DiskCache persists VLMResult JSON keyed by content hash for deterministic re-runs.
 type DiskCache struct {
