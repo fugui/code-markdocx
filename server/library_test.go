@@ -277,3 +277,179 @@ func TestLibraryPersistedLegacyJob(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAdminDocumentReconvertAndJobReconvert(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if n == 1 {
+			http.Error(w, "temporary upstream failure", http.StatusInternalServerError)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(gin.H{
+			"choices": []gin.H{
+				{"message": gin.H{
+					"content": fmt.Sprintf(`{"category":"uml_diagram","diagram_type":"sequence","mermaid_code":"sequenceDiagram\n  A->>B: Reconv%d","confidence":"high"}`, n),
+				}},
+			},
+		}); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer upstream.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.Auth.JWTSecret = "reconvert-test"
+	cfg.VLM.Model = "mock-vl"
+	cfg.VLM.BaseURL = upstream.URL
+	cfg.Convert.MermaidValidator = "go"
+
+	dir := t.TempDir()
+	db := testdb.SetupIsolatedDB(t, "markdocx", models.AllOwnModels()...)
+	store, err := server.NewJobStore(db, server.StoreOptions{DataDir: dir, MaxRunningJobs: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	h := server.NewHandlers(cfg, store, vlm.NewClient(vlm.ClientConfig{
+		BaseURL: upstream.URL,
+		Model:   "mock-vl",
+		Timeout: 5 * time.Second,
+	}))
+	defer func() { _ = h.Close() }()
+	r := gin.New()
+	server.RegisterRoutes(r, h)
+
+	token := func(id uint, role string) string {
+		return signTestJWT(t, cfg.Auth.JWTSecret, id, fmt.Sprintf("u%d", id), "", "", []string{role}, time.Hour)
+	}
+	userA, userB := token(21, "user"), token(22, "user")
+	admin, super := token(23, "markdocx_admin"), token(24, "super_admin")
+
+	// Insert a legacy job with no document_id to verify 400 on /jobs/:id/reconvert.
+	legacy := models.MarkdocxJob{
+		ID:          "legacy-no-orig",
+		OwnerUserID: 21,
+		Filename:    "legacy.docx",
+		Status:      "failed",
+		ExpiresAt:   time.Now().Add(time.Hour),
+	}
+	if err := db.Create(&legacy).Error; err != nil {
+		t.Fatal(err)
+	}
+	libraryRequest(t, r, userA, "POST", "jobs/legacy-no-orig/reconvert", "", http.StatusBadRequest)
+
+	// Upload initial document with custom glossary and strip_toc=false; first upstream call fails -> partial.
+	first := uploadWithOptions(t, r, userA, "spec.docx", map[string]string{
+		"glossary":  "GW=网关",
+		"strip_toc": "false",
+	})
+	firstDone := waitJobDoneWithToken(t, r, userA, first.ID)
+	if firstDone.DocumentID == "" {
+		t.Fatalf("expected document_id populated on JobDetail")
+	}
+	docID := firstDone.DocumentID
+
+	// RBAC: unauthenticated 401 & regular user 403 on admin reconvert.
+	libraryRequest(t, r, "", "POST", "admin/documents/"+docID+"/reconvert", "", http.StatusUnauthorized)
+	libraryRequest(t, r, userA, "POST", "admin/documents/"+docID+"/reconvert", "", http.StatusForbidden)
+
+	// Verify latest_status exposed on GET /api/admin/documents.
+	var listResp struct {
+		Items []struct {
+			ID           string `json:"id"`
+			LatestStatus string `json:"latest_status"`
+			Versions     int64  `json:"versions"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(libraryRequest(t, r, admin, "GET", "admin/documents", "", http.StatusOK), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(listResp.Items) != 1 || listResp.Items[0].ID != docID || listResp.Items[0].LatestStatus != "partial" {
+		t.Fatalf("unexpected documents list: %+v", listResp)
+	}
+
+	// Unknown document_id -> 404.
+	libraryRequest(t, r, admin, "POST", "admin/documents/"+strings.Repeat("0", 64)+"/reconvert", "", http.StatusNotFound)
+
+	// Cross-document conversion_id -> 404.
+	libraryRequest(t, r, admin, "POST", "admin/documents/"+docID+"/reconvert", `{"conversion_id":"nonexistent-conv"}`, http.StatusNotFound)
+
+	// Admin reconvert with empty body inherits latest options & glossary, creates new version, keeps old version.
+	var admResp1 struct {
+		Job          server.JobDetail `json:"job"`
+		DocumentID   string           `json:"document_id"`
+		ConversionID string           `json:"conversion_id"`
+		Mode         string           `json:"mode"`
+	}
+	raw1 := libraryRequest(t, r, admin, "POST", "admin/documents/"+docID+"/reconvert", "", http.StatusCreated)
+	if err := json.Unmarshal(raw1, &admResp1); err != nil {
+		t.Fatal(err)
+	}
+	if admResp1.DocumentID != docID || admResp1.Mode != "forced" || admResp1.Job.GlossaryHints != "GW=网关" || admResp1.Job.Options.StripTOC {
+		t.Fatalf("expected inherited options/glossary and forced mode, got %+v", admResp1)
+	}
+	done1 := waitJobDoneWithToken(t, r, admin, admResp1.Job.ID)
+	if !strings.Contains(done1.Markdown, "Reconv2") {
+		t.Fatalf("expected Reconv2 in reconverted markdown:\n%s", done1.Markdown)
+	}
+
+	// Super admin reconvert with explicit conversion_id & custom options override.
+	raw2 := libraryRequest(t, r, super, "POST", "admin/documents/"+docID+"/reconvert",
+		fmt.Sprintf(`{"conversion_id":%q,"filename":"override.docx","options":{"strip_toc":true,"strip_cover":false,"strip_revision_table":true,"skip_vlm":false}}`, admResp1.ConversionID),
+		http.StatusCreated)
+	var admResp2 struct {
+		Job server.JobDetail `json:"job"`
+	}
+	if err := json.Unmarshal(raw2, &admResp2); err != nil {
+		t.Fatal(err)
+	}
+	if admResp2.Job.Filename != "override.docx" || !admResp2.Job.Options.StripTOC {
+		t.Fatalf("expected overridden filename and strip_toc, got %+v", admResp2.Job)
+	}
+	done2 := waitJobDoneWithToken(t, r, super, admResp2.Job.ID)
+	if !strings.Contains(done2.Markdown, "Reconv3") {
+		t.Fatalf("expected Reconv3 in markdown:\n%s", done2.Markdown)
+	}
+
+	// Verify latest_status is now done and versions count is 3.
+	if err := json.Unmarshal(libraryRequest(t, r, admin, "GET", "admin/documents", "", http.StatusOK), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if listResp.Items[0].LatestStatus != "done" || listResp.Items[0].Versions != 3 {
+		t.Fatalf("expected latest_status=done versions=3, got %+v", listResp.Items[0])
+	}
+
+	// Subsequent matching upload by userA reuses the latest version (Reconv2 for strip_toc=false).
+	hit := uploadWithOptions(t, r, userA, "again.docx", map[string]string{
+		"glossary":  "GW=网关",
+		"strip_toc": "false",
+	})
+	if hit.Status != server.JobDone || !strings.Contains(hit.Markdown, "Reconv2") {
+		t.Fatalf("expected cache hit on Reconv2, got status=%s md=%s", hit.Status, hit.Markdown)
+	}
+
+	// User job reconvert: IDOR rejected (404), owner succeeds (201).
+	libraryRequest(t, r, userB, "POST", "jobs/"+first.ID+"/reconvert", "", http.StatusNotFound)
+	var userReconv server.JobDetail
+	if err := json.Unmarshal(libraryRequest(t, r, userA, "POST", "jobs/"+first.ID+"/reconvert", "", http.StatusCreated), &userReconv); err != nil {
+		t.Fatal(err)
+	}
+	userReconvDone := waitJobDoneWithToken(t, r, userA, userReconv.ID)
+	if !strings.Contains(userReconvDone.Markdown, "Reconv4") {
+		t.Fatalf("expected Reconv4 from user reconvert, got:\n%s", userReconvDone.Markdown)
+	}
+
+	// Corrupted original file -> 409 Conflict; deleted original -> 404 NotFound.
+	origPath := filepath.Join(dir, "documents", docID[:2], docID+".docx")
+	if err := os.WriteFile(origPath, []byte("corrupted"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	libraryRequest(t, r, admin, "POST", "admin/documents/"+docID+"/reconvert", "", http.StatusConflict)
+	if err := os.Remove(origPath); err != nil {
+		t.Fatal(err)
+	}
+	libraryRequest(t, r, admin, "POST", "admin/documents/"+docID+"/reconvert", "", http.StatusNotFound)
+}

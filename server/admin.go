@@ -1,6 +1,10 @@
 package server
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"path/filepath"
@@ -8,7 +12,9 @@ import (
 	"strings"
 	"time"
 
+	commonAudit "code-common/backend/audit"
 	commonAuth "code-common/backend/auth"
+	commonModels "code-common/backend/models"
 	"code-markdocx/config"
 	"code-markdocx/models"
 	"code-markdocx/pkg/mdpolish"
@@ -20,6 +26,7 @@ func (h *Handlers) registerAdmin(api *gin.RouterGroup) {
 	admin := api.Group("/admin", commonAuth.RequireAdmin(config.AdminRole), func(c *gin.Context) { c.Header("Cache-Control", "private, no-store") })
 	admin.GET("/documents", h.documents)
 	admin.GET("/documents/:id", h.document)
+	admin.POST("/documents/:id/reconvert", h.reconvertDocument)
 	admin.GET("/uploads", h.uploads)
 	admin.GET("/stats", h.libraryStats)
 	admin.GET("/conversions/:id", h.preview)
@@ -28,10 +35,18 @@ func (h *Handlers) registerAdmin(api *gin.RouterGroup) {
 
 type documentSummary struct {
 	models.MarkdocxDocument
-	Filename string `json:"filename"`
-	Uploads  int64  `json:"uploads"`
-	Users    int64  `json:"users"`
-	Versions int64  `json:"versions"`
+	Filename     string `json:"filename"`
+	Uploads      int64  `json:"uploads"`
+	Users        int64  `json:"users"`
+	Versions     int64  `json:"versions"`
+	LatestStatus string `json:"latest_status"`
+}
+
+type adminReconvertReq struct {
+	ConversionID string      `json:"conversion_id"`
+	Filename     string      `json:"filename"`
+	Options      *JobOptions `json:"options"`
+	Glossary     *string     `json:"glossary"`
 }
 
 type uploadSummary struct {
@@ -91,8 +106,122 @@ func (h *Handlers) documents(c *gin.Context) {
   (SELECT filename FROM markdocx_uploads WHERE document_id=d.id ORDER BY created_at,id LIMIT 1) AS filename,
   (SELECT count(*) FROM markdocx_uploads WHERE document_id=d.id) AS uploads,
   (SELECT count(DISTINCT owner_user_id) FROM markdocx_uploads WHERE document_id=d.id) AS users,
-  (SELECT count(*) FROM markdocx_conversions WHERE document_id=d.id) AS versions`)
+  (SELECT count(*) FROM markdocx_conversions WHERE document_id=d.id) AS versions,
+  (SELECT status FROM markdocx_conversions WHERE document_id=d.id ORDER BY created_at DESC, id DESC LIMIT 1) AS latest_status`)
 	adminList[documentSummary](c, q, "d.last_upload_at DESC, d.id")
+}
+
+func (h *Handlers) reconvertDocument(c *gin.Context) {
+	var req adminReconvertReq
+	if c.Request.ContentLength > 0 {
+		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数无效: " + err.Error()})
+			return
+		}
+	}
+
+	docID := strings.TrimSpace(c.Param("id"))
+	db := h.store.db
+	var doc models.MarkdocxDocument
+	if err := db.Where("id = ?", docID).Limit(1).Find(&doc).Error; err != nil {
+		adminError(c, err)
+		return
+	}
+	if doc.ID == "" {
+		adminNotFound(c)
+		return
+	}
+
+	opts := JobOptions{
+		StripTOC:           h.cfg.Convert.StripTOC,
+		StripCover:         h.cfg.Convert.StripCover,
+		StripRevisionTable: h.cfg.Convert.StripRevisionTable,
+	}
+	glossary := ""
+	filename := strings.TrimSpace(req.Filename)
+
+	var targetConv models.MarkdocxConversion
+	reqConvID := strings.TrimSpace(req.ConversionID)
+	if reqConvID != "" {
+		if err := db.Where("id = ? AND document_id = ?", reqConvID, doc.ID).Limit(1).Find(&targetConv).Error; err != nil {
+			adminError(c, err)
+			return
+		}
+		if targetConv.ID == "" {
+			c.JSON(http.StatusNotFound, gin.H{"error": "指定的标准版本不存在或不属于该原件"})
+			return
+		}
+	} else {
+		if err := db.Where("document_id = ?", doc.ID).Order("created_at DESC, id DESC").Limit(1).Find(&targetConv).Error; err != nil {
+			adminError(c, err)
+			return
+		}
+	}
+
+	if targetConv.ID != "" {
+		if strings.TrimSpace(targetConv.OptionsJSON) != "" {
+			var parsedOpts JobOptions
+			if err := json.Unmarshal([]byte(targetConv.OptionsJSON), &parsedOpts); err != nil {
+				log.Printf("[code-markdocx] 解析版本 OptionsJSON 失败(conv=%s): %v", targetConv.ID, err)
+			} else {
+				opts = parsedOpts
+			}
+		}
+		var prevJob models.MarkdocxJob
+		if err := db.Select("glossary_hints, filename").Where("conversion_id = ?", targetConv.ID).Order("created_at DESC").Limit(1).Find(&prevJob).Error; err == nil {
+			glossary = prevJob.GlossaryHints
+			if filename == "" {
+				filename = strings.TrimSpace(prevJob.Filename)
+			}
+		}
+		if filename == "" {
+			var up models.MarkdocxUpload
+			if err := db.Select("filename").Where("conversion_id = ?", targetConv.ID).Order("created_at DESC, id DESC").Limit(1).Find(&up).Error; err == nil {
+				filename = strings.TrimSpace(up.Filename)
+			}
+		}
+	}
+
+	if filename == "" {
+		var latestUp models.MarkdocxUpload
+		if err := db.Select("filename").Where("document_id = ?", doc.ID).Order("created_at DESC, id DESC").Limit(1).Find(&latestUp).Error; err == nil {
+			filename = strings.TrimSpace(latestUp.Filename)
+		}
+	}
+	if filename == "" {
+		filename = doc.ID[:12] + ".docx"
+	}
+
+	if req.Options != nil {
+		opts = *req.Options
+	}
+	if req.Glossary != nil {
+		glossary = strings.TrimSpace(*req.Glossary)
+	}
+
+	detail, convID, mode, ok := h.submitReconvert(c, doc.ID, opts, glossary, filename)
+	if !ok {
+		return
+	}
+
+	commonAudit.SetAuditContext(
+		c,
+		config.ModuleKey,
+		"admin_reconvert_document",
+		commonModels.AuditLevelP2,
+		fmt.Sprintf("管理员重新转换原件: %s (%s)", filename, doc.ID[:12]),
+		"document",
+		doc.ID,
+		filename,
+		gin.H{"source_conversion_id": reqConvID},
+		gin.H{"job_id": detail.ID, "conversion_id": convID, "mode": mode, "filename": detail.Filename},
+	)
+	c.JSON(http.StatusCreated, gin.H{
+		"job":           detail,
+		"document_id":   doc.ID,
+		"conversion_id": convID,
+		"mode":          mode,
+	})
 }
 
 func (h *Handlers) document(c *gin.Context) {

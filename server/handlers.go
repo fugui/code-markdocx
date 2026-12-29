@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -114,6 +115,7 @@ func RegisterRoutes(r *gin.Engine, h *Handlers) {
 			protected.GET("/jobs", h.ListJobs)
 			protected.POST("/jobs", h.CreateJob)
 			protected.GET("/jobs/:id", h.GetJob)
+			protected.POST("/jobs/:id/reconvert", h.ReconvertJob)
 			protected.DELETE("/jobs/:id", h.DeleteJob)
 			protected.POST("/jobs/:id/extend", h.ExtendJobRetention)
 			protected.GET("/jobs/:id/images/:img_id", h.GetImage)
@@ -259,6 +261,61 @@ func (h *Handlers) CreateJob(c *gin.Context) {
 		filename,
 		nil,
 		gin.H{"filename": filename, "images": len(detail.Images), "status": detail.Status},
+	)
+	c.JSON(http.StatusCreated, detail)
+}
+
+func (h *Handlers) ReconvertJob(c *gin.Context) {
+	ownerID, _, _, ok := requireOwnerContext(c)
+	if !ok {
+		return
+	}
+	jobID := c.Param("id")
+	row, err := h.store.GetJobMetaForReconvert(ownerID, jobID)
+	if err != nil {
+		if errors.Is(err, ErrJobNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "任务不存在或已过期"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询任务信息失败"})
+		return
+	}
+	docID := strings.TrimSpace(row.DocumentID)
+	if docID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "该历史任务未保留原件文件，请重新上传 .docx 转换"})
+		return
+	}
+
+	opts := JobOptions{
+		StripTOC:           h.cfg.Convert.StripTOC,
+		StripCover:         h.cfg.Convert.StripCover,
+		StripRevisionTable: h.cfg.Convert.StripRevisionTable,
+	}
+	if strings.TrimSpace(row.OptionsJSON) != "" {
+		var parsedOpts JobOptions
+		if err := json.Unmarshal([]byte(row.OptionsJSON), &parsedOpts); err != nil {
+			log.Printf("[code-markdocx] 解析任务 OptionsJSON 失败(job=%s): %v", jobID, err)
+		} else {
+			opts = parsedOpts
+		}
+	}
+
+	detail, convID, mode, ok := h.submitReconvert(c, docID, opts, row.GlossaryHints, row.Filename)
+	if !ok {
+		return
+	}
+
+	commonAudit.SetAuditContext(
+		c,
+		config.ModuleKey,
+		"reconvert_job",
+		commonModels.AuditLevelP2,
+		fmt.Sprintf("重新转换文档任务: %s", detail.Filename),
+		"job",
+		detail.ID,
+		detail.Filename,
+		gin.H{"source_job_id": jobID, "document_id": docID},
+		gin.H{"job_id": detail.ID, "conversion_id": convID, "mode": mode, "status": detail.Status},
 	)
 	c.JSON(http.StatusCreated, detail)
 }

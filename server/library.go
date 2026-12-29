@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,9 +19,15 @@ import (
 	"code-markdocx/pkg/imgprep"
 	"code-markdocx/pkg/mdpolish"
 	"code-markdocx/pkg/vlm"
+	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+)
+
+var (
+	ErrOriginalNotFound  = errors.New("原始文档文件缺失或已回收")
+	ErrOriginalCorrupted = errors.New("原始文档文件校验失败（内容已损坏）")
 )
 
 // 修改解析规则、模型版本或提示词时同步升级，旧版本仍可追溯。
@@ -86,6 +94,90 @@ func (h *Handlers) fingerprint(id string, opts JobOptions, glossary string) stri
 
 func (s *JobStore) originalPath(id string) string {
 	return filepath.Join(s.dataDir, "documents", id[:2], id+".docx")
+}
+
+// ReadOriginal safely validates a document SHA-256 ID, reads the persisted original .docx,
+// and verifies its digest before returning the bytes.
+func (s *JobStore) ReadOriginal(docID string) ([]byte, error) {
+	id := strings.TrimSpace(docID)
+	if len(id) != 64 || strings.ToLower(id) != id {
+		return nil, ErrOriginalNotFound
+	}
+	if _, err := hex.DecodeString(id); err != nil {
+		return nil, ErrOriginalNotFound
+	}
+	data, err := os.ReadFile(s.originalPath(id))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ErrOriginalNotFound
+		}
+		return nil, err
+	}
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != id {
+		return nil, ErrOriginalCorrupted
+	}
+	return data, nil
+}
+
+func (h *Handlers) submitReconvert(c *gin.Context, docID string, opts JobOptions, glossary, filename string) (*JobDetail, string, string, bool) {
+	ownerID, ownerName, ownerEmail, ok := requireOwnerContext(c)
+	if !ok {
+		return nil, "", "", false
+	}
+	docxBytes, err := h.store.ReadOriginal(docID)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrOriginalNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		case errors.Is(err, ErrOriginalCorrupted):
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		default:
+			log.Printf("读取原始文档失败 doc=%s: %v", docID, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "读取原始文档失败"})
+		}
+		return nil, "", "", false
+	}
+
+	safeName := filepath.Base(strings.TrimSpace(filename))
+	if safeName == "" || safeName == "." || safeName == ".." {
+		safeName = docID[:12] + ".docx"
+	}
+
+	jobID := uuid.NewString()
+	operator := formatOperatorDisplay(ownerID, ownerName, ownerEmail)
+	user := &Job{
+		ID: jobID, OwnerUserID: ownerID, OwnerName: ownerName, OwnerEmail: ownerEmail,
+		Filename: safeName, FileSize: int64(len(docxBytes)), Operator: operator,
+		Options: opts, GlossaryHints: strings.TrimSpace(glossary),
+	}
+	if err := h.submit(docxBytes, user, true); err != nil {
+		switch {
+		case errors.Is(err, errParseDocument):
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		case errors.Is(err, ErrTooManyJobs), errors.Is(err, ErrTooManyUserRunningJobs), errors.Is(err, ErrUserQuotaExceeded), errors.Is(err, ErrStorageQuotaExceeded):
+			c.JSON(http.StatusTooManyRequests, gin.H{"error": err.Error()})
+		default:
+			log.Printf("重新转换任务创建失败 doc=%s job=%s: %v", docID, jobID, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "创建重新转换任务失败"})
+		}
+		return nil, "", "", false
+	}
+
+	detail, err := h.store.GetDetail(ownerID, jobID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return nil, "", "", false
+	}
+	var upload models.MarkdocxUpload
+	if err := h.store.db.Select("conversion_id, mode").Where("id = ?", jobID).Limit(1).Find(&upload).Error; err != nil {
+		log.Printf("查询重转登记记录失败 job=%s: %v", jobID, err)
+	}
+	running, _, pending := h.store.LoadStats()
+	log.Printf("[code-markdocx] 重新转换: doc=%s job=%s conv=%s mode=%s user=%s ip=%s file=%q size=%s images=%d(待VLM:%d) | 服务器负载: running_jobs=%d/%d, pending_vlm_images=%d",
+		docID, jobID, upload.ConversionID, upload.Mode, operator, c.ClientIP(), safeName, formatLogSize(user.FileSize), len(detail.Images),
+		detail.Preflight.ImageStats.Pending, running, h.store.maxRunningJobs, pending)
+	return detail, upload.ConversionID, upload.Mode, true
 }
 
 func (s *JobStore) versionDir(id string) string {

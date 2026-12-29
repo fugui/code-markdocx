@@ -113,6 +113,7 @@ type Job struct {
 
 type JobSummary struct {
 	ID            string                `json:"id"`
+	DocumentID    string                `json:"document_id,omitempty"`
 	Filename      string                `json:"filename"`
 	Status        JobStatus             `json:"status"`
 	CreatedAt     time.Time             `json:"created_at"`
@@ -127,6 +128,7 @@ type JobSummary struct {
 
 type JobDetail struct {
 	ID                     string                   `json:"id"`
+	DocumentID             string                   `json:"document_id,omitempty"`
 	Filename               string                   `json:"filename"`
 	OwnerName              string                   `json:"owner_name,omitempty"`
 	GlossaryHints          string                   `json:"glossary_hints"`
@@ -621,7 +623,7 @@ func (s *JobStore) ListJobs(ownerUserID uint, q ListJobsQuery) (*JobListResult, 
 
 	var rows []models.MarkdocxJob
 	if err := baseQuery.
-		Select("id, filename, status, created_at, expires_at, progress_done, progress_total, image_count, byte_size, storage_bytes, noise_stats_json").
+		Select("id, document_id, filename, status, created_at, expires_at, progress_done, progress_total, image_count, byte_size, storage_bytes, noise_stats_json").
 		Order("created_at DESC").
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
@@ -637,6 +639,7 @@ func (s *JobStore) ListJobs(ownerUserID uint, q ListJobsQuery) (*JobListResult, 
 		}
 		summaries = append(summaries, JobSummary{
 			ID:            r.ID,
+			DocumentID:    r.DocumentID,
 			Filename:      r.Filename,
 			Status:        JobStatus(r.Status),
 			CreatedAt:     r.CreatedAt,
@@ -1451,6 +1454,19 @@ func (s *JobStore) recomputeStorageBytes(job *Job, imgRows []models.MarkdocxJobI
 	return total
 }
 
+func (s *JobStore) GetJobMetaForReconvert(ownerUserID uint, id string) (*models.MarkdocxJob, error) {
+	var row models.MarkdocxJob
+	if err := s.db.Select("id, document_id, conversion_id, filename, glossary_hints, options_json").
+		Where("id = ? AND owner_user_id = ?", id, ownerUserID).
+		First(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrJobNotFound
+		}
+		return nil, err
+	}
+	return &row, nil
+}
+
 func (s *JobStore) rowToDetail(row *models.MarkdocxJob, imgRows []models.MarkdocxJobImage) *JobDetail {
 	sort.SliceStable(imgRows, func(i, j int) bool {
 		return imgRows[i].SeqOrder < imgRows[j].SeqOrder
@@ -1482,6 +1498,7 @@ func (s *JobStore) rowToDetail(row *models.MarkdocxJob, imgRows []models.Markdoc
 
 	return &JobDetail{
 		ID:                     row.ID,
+		DocumentID:             row.DocumentID,
 		Filename:               row.Filename,
 		OwnerName:              row.OwnerName,
 		GlossaryHints:          row.GlossaryHints,

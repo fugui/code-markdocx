@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
-import { Clock, Download, ExternalLink, Loader2, RefreshCw, Trash2 } from 'lucide-react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Clock, Download, ExternalLink, Loader2, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import {
   Pagination,
   TableToolbar,
@@ -8,7 +8,13 @@ import {
   useDebounce,
   useToast,
 } from '@code/common';
-import { deleteJob, downloadJobExport, extendJobRetention, fetchJobs } from '../api/client';
+import {
+  deleteJob,
+  downloadJobExport,
+  extendJobRetention,
+  fetchJobs,
+  reconvertJob,
+} from '../api/client';
 import type { JobSummary, UserQuotaInfo } from '../types/api';
 import {
   computeQuotaPercent,
@@ -23,6 +29,7 @@ export interface JobsPageProps {
 const VALID_PAGE_SIZES = new Set([15, 25, 50, 100]);
 
 export const JobsPage: React.FC<JobsPageProps> = ({ routePrefix }) => {
+  const navigate = useNavigate();
   const { showToast } = useToast();
   const confirm = useConfirm();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -123,6 +130,32 @@ export const JobsPage: React.FC<JobsPageProps> = ({ routePrefix }) => {
       await downloadJobExport(job.id, false, job.filename);
     } catch (err) {
       showToast(err instanceof Error ? err.message : '下载失败', 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleReconvert = async (job: JobSummary) => {
+    if (busyId || !job.document_id) {
+      return;
+    }
+    const ok = await confirm({
+      title: '确认重新转换',
+      content: `将基于系统保存的原件「${job.filename}」沿用原转换参数强制重新转换，并生成一条新的历史记录（原记录与编辑内容会保留）。确认继续吗？`,
+      confirmText: '开始重新转换',
+      cancelText: '取消',
+      type: 'warning',
+    });
+    if (!ok) {
+      return;
+    }
+    setBusyId(job.id);
+    try {
+      const created = await reconvertJob(job.id);
+      showToast(`已为「${created.filename}」发起重新转换`, 'success');
+      navigate(`${routePrefix}/jobs/${created.id}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '重新转换失败', 'error');
     } finally {
       setBusyId(null);
     }
@@ -320,6 +353,20 @@ export const JobsPage: React.FC<JobsPageProps> = ({ routePrefix }) => {
                               <ExternalLink size={13} />
                               <span>审阅</span>
                             </Link>
+                            {j.document_id && j.status !== 'running' && (
+                              <button
+                                type="button"
+                                className={`code-markdocx-btn is-sm ${
+                                  j.status === 'failed' ? 'is-primary' : 'is-secondary'
+                                }`}
+                                disabled={isBusy}
+                                onClick={() => void handleReconvert(j)}
+                                title="基于原件重新转换并创建新任务"
+                              >
+                                <RotateCcw size={13} />
+                                <span>重新转换</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               className="code-markdocx-btn is-secondary is-sm"

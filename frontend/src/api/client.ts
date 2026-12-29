@@ -1,5 +1,6 @@
 import { MODULE_BASE_PATH } from '../constants';
 import type {
+  AdminReconvertResponse,
   BatchImagesMutationResponse,
   CurrentUserInfo,
   DiagramCategory,
@@ -286,6 +287,31 @@ export function revertJobLayoutPolish(jobId: string): Promise<LayoutPolishRespon
     `/jobs/${encodeURIComponent(jobId)}/layout-polish/revert`,
     {
       method: 'POST',
+    },
+  );
+}
+
+export function reconvertJob(jobId: string): Promise<JobDetail> {
+  return requestJson<JobDetail>(`/jobs/${encodeURIComponent(jobId)}/reconvert`, {
+    method: 'POST',
+  });
+}
+
+export interface AdminReconvertParams {
+  conversion_id?: string;
+  filename?: string;
+}
+
+export function reconvertAdminDocument(
+  documentId: string,
+  body: AdminReconvertParams = {},
+): Promise<AdminReconvertResponse> {
+  return requestJson<AdminReconvertResponse>(
+    `/admin/documents/${encodeURIComponent(documentId)}/reconvert`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
     },
   );
 }

@@ -8,8 +8,9 @@ import {
   Loader2,
   PlusCircle,
   RefreshCw,
+  RotateCcw,
 } from 'lucide-react';
-import { useToast } from '@code/common';
+import { useConfirm, useToast } from '@code/common';
 import {
   createJob,
   extendJobRetention,
@@ -18,6 +19,7 @@ import {
   keepOriginalsBatch,
   patchImage,
   polishJobLayout,
+  reconvertJob,
   retryImage,
   revertJobLayoutPolish,
   type CreateJobParams,
@@ -46,6 +48,7 @@ export interface WorkbenchPageProps {
 export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({ routePrefix }) => {
   const { jobId } = useParams<{ jobId?: string }>();
   const navigate = useNavigate();
+  const confirm = useConfirm();
   const { showToast } = useToast();
 
   const [health, setHealth] = useState<HealthInfo | null>(null);
@@ -54,6 +57,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({ routePrefix }) => 
   const [loadingJob, setLoadingJob] = useState(false);
   const [batchUpdating, setBatchUpdating] = useState(false);
   const [extending, setExtending] = useState(false);
+  const [reconverting, setReconverting] = useState(false);
   const [layoutPolishing, setLayoutPolishing] = useState(false);
   const [activeTab, setActiveTab] = useState<'images' | 'markdown'>('images');
   const [filter, setFilter] = useState<ReviewFilter>('all');
@@ -343,6 +347,32 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({ routePrefix }) => 
     }
   };
 
+  const handleReconvert = async () => {
+    if (!job || !job.document_id || reconverting) {
+      return;
+    }
+    const ok = await confirm({
+      title: '确认重新转换',
+      content: `将基于系统保存的原件「${job.filename}」沿用当前转换参数强制重新转换，并创建新任务（当前任务与已编辑内容会保留）。确认继续吗？`,
+      confirmText: '开始重新转换',
+      cancelText: '取消',
+      type: 'warning',
+    });
+    if (!ok) {
+      return;
+    }
+    setReconverting(true);
+    try {
+      const created = await reconvertJob(job.id);
+      showToast(`已为「${created.filename}」发起重新转换`, 'success');
+      navigate(`${routePrefix}/jobs/${created.id}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '重新转换失败', 'error');
+    } finally {
+      setReconverting(false);
+    }
+  };
+
   const handleLocateImage = useCallback(
     (imageId: string) => {
       if (!job) {
@@ -459,6 +489,24 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({ routePrefix }) => 
             {extending ? <Loader2 size={14} className="code-markdocx-spin" /> : <Clock size={14} />}
             <span>顺延 30 天</span>
           </button>
+          {job.document_id && job.status !== 'running' && (
+            <button
+              type="button"
+              className={`code-markdocx-btn is-sm ${
+                job.status === 'failed' ? 'is-primary' : 'is-secondary'
+              }`}
+              disabled={reconverting}
+              onClick={() => void handleReconvert()}
+              title="基于系统保存的原件强制重新转换并打开新任务"
+            >
+              {reconverting ? (
+                <Loader2 size={14} className="code-markdocx-spin" />
+              ) : (
+                <RotateCcw size={14} />
+              )}
+              <span>{reconverting ? '提交中' : '重新转换'}</span>
+            </button>
+          )}
           <button
             type="button"
             className="code-markdocx-btn is-secondary is-sm"

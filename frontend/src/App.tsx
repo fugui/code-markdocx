@@ -39,8 +39,11 @@ const EmbeddedRoutes: React.FC = () => {
           element={<WorkbenchPage routePrefix={MODULE_BASE_PATH} />}
         />
 
-        <Route path="/admin" element={<LibraryPage />} />
-        <Route path={`${MODULE_BASE_PATH}/admin`} element={<LibraryPage />} />
+        <Route path="/admin" element={<LibraryPage routePrefix={MODULE_BASE_PATH} />} />
+        <Route
+          path={`${MODULE_BASE_PATH}/admin`}
+          element={<LibraryPage routePrefix={MODULE_BASE_PATH} />}
+        />
         <Route path="/jobs" element={<JobsPage routePrefix={MODULE_BASE_PATH} />} />
         <Route
           path={`${MODULE_BASE_PATH}/jobs`}
@@ -175,7 +178,9 @@ const StandaloneShell: React.FC = () => {
         <Routes>
           <Route path="/" element={<Navigate to="/workbench" replace />} />
           <Route path="/workbench" element={<WorkbenchPage routePrefix="" />} />
-          {canViewLibrary(currentUser.roles) && <Route path="/admin" element={<LibraryPage />} />}
+          {canViewLibrary(currentUser.roles) && (
+            <Route path="/admin" element={<LibraryPage routePrefix="" />} />
+          )}
           <Route path="/jobs" element={<JobsPage routePrefix="" />} />
           <Route path="/jobs/:jobId" element={<WorkbenchPage routePrefix="" />} />
           <Route path="*" element={<Navigate to="/workbench" replace />} />

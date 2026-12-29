@@ -136,6 +136,7 @@ export interface PreflightReport {
 
 export interface JobSummary {
   id: string;
+  document_id?: string;
   filename: string;
   status: JobStatus;
   created_at: string;
@@ -181,6 +182,7 @@ export interface CurrentUserInfo {
 
 export interface JobDetail {
   id: string;
+  document_id?: string;
   filename: string;
   owner_name?: string;
   glossary_hints: string;
@@ -223,4 +225,11 @@ export interface BatchImagesMutationResponse {
   markdown: string;
   preflight: PreflightReport;
   updated_count: number;
+}
+
+export interface AdminReconvertResponse {
+  job: JobDetail;
+  document_id: string;
+  conversion_id: string;
+  mode: string;
 }

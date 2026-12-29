@@ -169,6 +169,15 @@
   color: var(--color-danger);
 }
 
+.code-markdocx-alert.is-info {
+  background: var(--color-info-subtle);
+  border: 1px solid var(--color-info-border);
+  color: var(--color-info);
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
 .code-markdocx-dropzone {
   border: 2px dashed var(--color-border-primary);
   border-radius: var(--radius-lg);
